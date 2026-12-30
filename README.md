@@ -2,7 +2,7 @@
 
 在星港基地输入 GitHub 用户名，就能和 W 帽小鸟一起探索这位创作者的公开仓库。每个仓库是一颗星球，语言组成决定了地貌和伙伴。游客可以直接启航，试用时可以选择随站点提供的 [whitsats 公开快照](public/whitsats.json)。小鸟原型来自 [作者的 Profile](https://github.com/whitsats/whitsats/blob/main/assets/bird_sticker.png)。
 
-[开发交接与回归样本](HANDOFF.md) · [开发计划与验收清单](docs/开发计划.md) · [星图](docs/previews/atlas.jpg) · [地表漫游](docs/previews/hello.jpg) · [头盔近景](docs/previews/helmets.jpg)
+[开发计划与验收清单](docs/开发计划.md) · [星图](docs/previews/atlas.jpg) · [地表漫游](docs/previews/hello.jpg) · [头盔近景](docs/previews/helmets.jpg)
 
 ![whitsats 的星系入口](docs/previews/intro.jpg)
 
