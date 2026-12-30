@@ -1,10 +1,49 @@
-import { Quaternion, Vector3, type Group } from 'three'
-import { themeOf, ratio, type Repo, type Theme } from './model'
+import { Euler, Quaternion, Vector3, type Group } from 'three'
+import { critterFootRadius, critterRadius } from './critters'
 import { terrainProbe, walkerSpot } from './footing'
-import { edge } from './planets'
+import { clamp } from './layout'
+import { planetScale, ratio, themeOf, type Repo, type Theme } from './model'
+import { edge, surface } from './planets'
 import type { Regions } from './regions'
 
-const anchors = {
+export type Obstacle = { center: Vector3; radius: number; gate?: number }
+export type LandingPad = {
+  dir: Vector3
+  floor: number
+  radius: number
+  hatch: Vector3
+}
+export type Resident = {
+  id: string
+  name: string
+  langIndex: number
+  dir: Vector3
+  scale: number
+  radius: number
+  floor: number
+  phase: number
+}
+
+const BRIDGE_CENTER = surface('forest', 0.45, edge('forest', 0.45)).normalize()
+
+export function arrivalRotation(theme: Theme) {
+  return new Quaternion().setFromEuler(
+    theme === 'forest'
+      ? new Euler(0.349, -0.286, 0.077)
+      : theme === 'ice'
+        ? new Euler(0.209, -0.566, 0.185)
+        : new Euler(0.165, -0.455, 0.039),
+  )
+}
+
+export function allObstacles(planet: Group, includeShip = false): Obstacle[] {
+  const base = (planet.userData.obstacles as Obstacle[] | undefined) ?? []
+  const critters = (planet.userData.critters as Obstacle[] | undefined) ?? []
+  const ship = includeShip ? (planet.userData.shipObstacle as Obstacle | undefined) : undefined
+  return ship ? [...base, ...critters, ship] : [...base, ...critters]
+}
+
+const anchors: Record<Theme, [number, number][]> = {
   forest: [
     [0.461, 0.68],
     [-0.526, 0.581],
@@ -34,41 +73,249 @@ const sites = Array.from({ length: 2048 }, (_, i) => {
   return new Vector3(x, r * Math.sin(a), r * Math.cos(a))
 })
 
-export function locals(repo: Repo, planet: Group) {
-  const theme = themeOf(repo),
-    forest = theme === 'forest'
-  const regions = planet.userData.regions as Regions | undefined
-  const blockers: { center: Vector3; radius: number }[] = [...(planet.userData.obstacles ?? [])]
+export function dryEnough(theme: Theme, p: Vector3, extra = 0) {
+  const forest = theme === 'forest'
+  const a = Math.atan2(forest ? p.y : p.x, p.z)
+  const shore = Math.asin(forest ? p.x : p.y) - edge(theme, a)
+  if (forest) {
+    if (Math.abs(shore) < 0.21 + extra) return false
+    if (p.distanceTo(BRIDGE_CENTER) < 0.28 + extra) return false
+    return true
+  }
+  if (theme === 'ice') return shore >= 0.13 + extra
+  // Peach worlds have solid frosting above and solid cake below; only the rolled cliff rim is off-limits.
+  return shore >= 0.13 + extra || shore <= -(0.28 + extra)
+}
+
+const sampleX = new Vector3()
+const sampleZ = new Vector3()
+const samplePt = new Vector3()
+
+function levelFloor(
+  probe: (n: Vector3) => number,
+  dir: Vector3,
+  footRadius: number,
+  maxSpread: number,
+): number | null {
+  const center = probe(dir)
+  if (footRadius <= 0.005) return center
+  if (Math.abs(dir.x) < 0.92) sampleZ.set(1, 0, 0).cross(dir).normalize()
+  else sampleZ.set(0, 0, 1).cross(dir).normalize()
+  sampleX.crossVectors(dir, sampleZ).normalize()
+  let min = center,
+    max = center
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    samplePt
+      .copy(dir)
+      .addScaledVector(sampleX, dx * footRadius)
+      .addScaledVector(sampleZ, dz * footRadius)
+      .normalize()
+    const h = probe(samplePt)
+    if (h < min) min = h
+    if (h > max) max = h
+  }
+  if (max - min > maxSpread) return null
+  return max
+}
+
+function initialCrewLocal(theme: Theme) {
+  const inv = arrivalRotation(theme).invert()
+  return {
+    visitor: walkerSpot(theme, false).applyQuaternion(inv).normalize(),
+    pilot: walkerSpot(theme, true).applyQuaternion(inv).normalize(),
+  }
+}
+
+export const SHIP_PAD_RADIUS = 0.108
+
+// Pick a flat, dry, obstacle-free touchdown pad near the explorers in the arrival view.
+export function landingPad(repo: Repo, planet: Group): LandingPad {
+  const theme = themeOf(repo)
   const probe = terrainProbe(planet, theme, !!repo.isEmpty)
-  return repo.languages.slice(0, 8).map((l, i) => {
-    const [x, y] = anchors[theme][i] || [0.71 * Math.cos(i * 1.7), 0.61 * Math.sin(i * 1.7)]
-    const z = Math.sqrt(Math.max(0, 1 - x * x - y * y)) * (i > 3 ? -1 : 1)
-    const anchor = new Vector3(x, y, z)
-    const share = ratio(repo, l),
-      scale = 0.122 + 0.088 * Math.sqrt(share)
-    let best = Infinity,
-      dir = anchor
-    function consider(p: Vector3) {
-      let score = p.distanceToSquared(anchor)
-      if (score >= best) return
-      if (i < 3 && p.z < 0.24) return
-      const a = Math.atan2(forest ? p.y : p.x, p.z)
-      const shore = Math.asin(forest ? p.x : p.y) - edge(theme, a)
-      if (forest ? Math.abs(shore) < 0.18 : shore < 0.076) return
-      if (blockers.some((b) => p.distanceToSquared(b.center) < (b.radius + scale * 0.57) ** 2)) return
-      // A very small language may have no dry, clear site in its own band.
-      // In that case prefer a neighbouring clearing over hiding the character.
-      if (regions?.zone(p).name !== l.name) score += 0.26 + Math.min(0.55, share * 3)
-      if (score < best) {
-        best = score
-        dir = p
-      }
+  const obstacles = (planet.userData.obstacles as Obstacle[] | undefined) ?? []
+  const { visitor, pilot } = initialCrewLocal(theme)
+  const inv = arrivalRotation(theme).invert()
+  // Aim just behind and to the side of the arrival walkers so touchdown is framed cleanly.
+  const preferredCam =
+    theme === 'ice'
+      ? new Vector3(-0.34, 0.56, Math.sqrt(1 - 0.34 * 0.34 - 0.56 * 0.56))
+      : theme === 'forest'
+        ? new Vector3(0.42, 0.65, Math.sqrt(1 - 0.42 * 0.42 - 0.65 * 0.65))
+        : new Vector3(0.42, 0.63, Math.sqrt(1 - 0.42 * 0.42 - 0.63 * 0.63))
+  const anchor = preferredCam.clone().applyQuaternion(inv).normalize()
+  let best = Infinity
+  let chosen = anchor.clone()
+  let chosenFloor = probe(anchor)
+
+  const search = (margin: number, maxSpread: number) => {
+    const candidates: { p: Vector3; score: number }[] = []
+    for (const p of sites) {
+      const dVisitor = p.distanceTo(visitor)
+      const dPilot = p.distanceTo(pilot)
+      if (dVisitor < 0.19 || dVisitor > 0.52 || dPilot < 0.16) continue
+      if (theme === 'forest' && p.distanceTo(BRIDGE_CENTER) < 0.34) continue
+      if (!repo.isEmpty && !dryEnough(theme, p, 0.015)) continue
+      if (obstacles.some((b) => p.distanceToSquared(b.center) < (b.radius + SHIP_PAD_RADIUS + margin) ** 2))
+        continue
+      const cam = p.clone().applyQuaternion(arrivalRotation(theme))
+      if (cam.z < 0.25 || cam.y < 0.2) continue
+      const score = p.distanceToSquared(anchor) + Math.abs(dVisitor - 0.28) * 0.35
+      candidates.push({ p, score })
     }
-    consider(anchor)
-    if (best > 0) for (const candidate of sites) consider(candidate)
-    blockers.push({ center: dir, radius: scale * 0.78 })
-    return { name: l.name, dir, scale, floor: probe(dir) + 0.003 }
+    candidates.sort((a, b) => a.score - b.score)
+    for (let i = 0; i < Math.min(24, candidates.length); i++) {
+      const { p, score } = candidates[i]
+      const floor = repo.isEmpty ? 1 : levelFloor(probe, p, 0.085, maxSpread)
+      if (floor == null) continue
+      best = score
+      chosen = p.clone()
+      chosenFloor = floor
+      return
+    }
+  }
+  search(0.055, 0.018)
+  if (!Number.isFinite(best)) search(0.025, 0.032)
+
+  // Hatch sits on the side of the rocket facing the visitor's standing spot.
+  const hatch = chosen.clone().lerp(visitor, 0.34).normalize()
+  return { dir: chosen, floor: chosenFloor, radius: SHIP_PAD_RADIUS, hatch }
+}
+
+function allocateCounts(repo: Repo, langs: Repo['languages']) {
+  const scale = planetScale(repo)
+  const target = repo.isFork
+    ? Math.max(langs.length, 8)
+    : Math.max(langs.length, Math.round(9 + 5 * clamp((scale - 0.58) / 0.55)))
+  const counts = langs.map(() => 1)
+  let remaining = Math.max(0, target - langs.length)
+  if (!remaining) return counts
+  const shares = langs.map((l) => Math.max(0.001, ratio(repo, l)))
+  const totalShare = shares.reduce((a, b) => a + b, 0)
+  const remainders: { i: number; rem: number }[] = []
+  for (let i = 0; i < langs.length; i++) {
+    const exact = (shares[i] / totalShare) * remaining
+    const whole = Math.floor(exact)
+    counts[i] += whole
+    remainders.push({ i, rem: exact - whole })
+  }
+  let assigned = counts.reduce((a, b) => a + b, 0)
+  remainders.sort((a, b) => b.rem - a.rem || a.i - b.i)
+  for (let k = 0; assigned < target && k < remainders.length; k++) {
+    counts[remainders[k].i]++
+    assigned++
+  }
+  return counts
+}
+
+export function locals(repo: Repo, planet: Group, pad?: LandingPad, limit?: number): Resident[] {
+  const langs = repo.languages.slice(0, 8)
+  if (!langs.length) return []
+  const theme = themeOf(repo)
+  const regions = planet.userData.regions as Regions | undefined
+  const probe = terrainProbe(planet, theme, !!repo.isEmpty)
+  const { visitor, pilot } = initialCrewLocal(theme)
+  const blockers: Obstacle[] = [...((planet.userData.obstacles as Obstacle[] | undefined) ?? [])]
+  if (pad) blockers.push({ center: pad.dir, radius: pad.radius + 0.045 })
+  // Keep the forest bridge deck and both bridge entrances wide open for smooth crossing.
+  if (theme === 'forest') blockers.push({ center: BRIDGE_CENTER, radius: 0.28 })
+  // Reserve standing room around the initial arrival walkers so critters never spawn on top of them.
+  blockers.push({ center: visitor, radius: 0.12 }, { center: pilot, radius: 0.115 })
+
+  const counts = allocateCounts(repo, langs)
+  // Put each language's primary representative first so language index lookup stays stable,
+  // followed by companion residents distributed round-robin across the globe.
+  const queue: { lang: (typeof langs)[number]; langIndex: number; copy: number }[] = []
+  const maxCopy = Math.max(...counts)
+  for (let copy = 0; copy < maxCopy; copy++) {
+    for (let langIndex = 0; langIndex < langs.length; langIndex++) {
+      if (copy < counts[langIndex]) queue.push({ lang: langs[langIndex], langIndex, copy })
+    }
+  }
+  const activeQueue = limit ? queue.slice(0, limit) : queue
+
+  const placed: Resident[] = []
+  activeQueue.forEach(({ lang, langIndex, copy }, order) => {
+    const share = ratio(repo, lang)
+    const primaryScale = 0.116 + 0.064 * Math.sqrt(share)
+    const copyFactor = copy === 0 ? 1 : 0.8 + ((order * 37 + langIndex * 13) % 17) / 100
+    const scale = primaryScale * copyFactor
+    const radius = critterRadius(lang.name) * scale
+    const footRadius = Math.max(0.025, critterFootRadius(lang.name) * scale * 0.72)
+
+    let anchor: Vector3
+    if (copy === 0 && anchors[theme][langIndex]) {
+      const [ax, ay] = anchors[theme][langIndex]
+      anchor = new Vector3(ax, ay, Math.sqrt(Math.max(0, 1 - ax * ax - ay * ay)))
+    } else {
+      // Spread companions across both front and back hemispheres using a golden-angle spiral.
+      const y = clamp(0.76 - ((order * 0.6180339887) % 1) * 1.48, -0.78, 0.78)
+      const r = Math.sqrt(Math.max(0, 1 - y * y))
+      const theta = order * 2.39996323 + langIndex * 0.7
+      anchor = new Vector3(r * Math.sin(theta), y, r * Math.cos(theta)).normalize()
+    }
+
+    const pick = (
+      margin: number,
+      siblingGap: number,
+      maxSpread: number,
+    ): { dir: Vector3; floor: number } | null => {
+      // Score purely by geometry first, then ray-probe only the top-ranked candidates.
+      const ranked: { p: Vector3; score: number }[] = []
+      const consider = (p: Vector3) => {
+        if (copy === 0 && langIndex < 3 && p.z < 0.22) return
+        if (!repo.isEmpty && !dryEnough(theme, p)) return
+        if (blockers.some((b) => p.distanceToSquared(b.center) < (b.radius + radius + margin) ** 2)) return
+        if (
+          placed.some((other) => p.distanceToSquared(other.dir) < (other.radius + radius + siblingGap) ** 2)
+        )
+          return
+        let score = p.distanceToSquared(anchor)
+        for (const other of placed) {
+          if (other.langIndex === langIndex) {
+            const d = p.distanceTo(other.dir)
+            if (d < 0.42) score += (0.42 - d) * 1.4
+          }
+        }
+        if (regions && regions.zone(p).name !== lang.name) score += 0.34 + Math.min(0.55, share * 2.6)
+        ranked.push({ p, score })
+      }
+      consider(anchor)
+      for (const candidate of sites) consider(candidate)
+      ranked.sort((a, b) => a.score - b.score)
+      for (let i = 0; i < Math.min(20, ranked.length); i++) {
+        const p = ranked[i].p
+        const floor = repo.isEmpty ? 1 : levelFloor(probe, p, footRadius, maxSpread)
+        if (floor != null) return { dir: p.clone(), floor: floor + 0.002 }
+      }
+      return null
+    }
+
+    // Prefer generous walkable aisles around props and sibling critters so walkers rarely snag;
+    // relax gracefully on dense worlds without ever violating true silhouette bounds.
+    const spot =
+      pick(0.11, 0.125, 0.015) ??
+      pick(0.058, 0.078, 0.022) ??
+      (copy === 0 ? pick(0.022, 0.036, 0.03) : null)
+    if (!spot) return
+
+    placed.push({
+      id: `${lang.name}-${copy}`,
+      name: lang.name,
+      langIndex,
+      dir: spot.dir,
+      scale,
+      radius,
+      floor: spot.floor,
+      phase: order * 1.37 + spot.dir.x * 5,
+    })
   })
+
+  return placed
 }
 
 // A creature can be visited from any direction. Turn the globe just enough
@@ -76,13 +323,13 @@ export function locals(repo: Repo, planet: Group) {
 export function meetAt(
   planet: Group,
   theme: Theme,
-  sites: ReturnType<typeof locals>,
+  residents: Resident[],
   index: number | Vector3,
   current: Quaternion,
 ) {
-  const site = typeof index === 'number' ? sites[index] : { dir: index }
+  const site = typeof index === 'number' ? residents[index] : { dir: index }
   if (!site) return null
-  const obstacles: { center: Vector3; radius: number }[] = planet.userData.obstacles ?? []
+  const obstacles = allObstacles(planet, true)
   const feet = [walkerSpot(theme, false), walkerSpot(theme, true)]
   const from = site.dir.clone().applyQuaternion(current)
   const focus = new Vector3(),
@@ -111,10 +358,8 @@ export function meetAt(
           score += Math.max(0, 0.06 - bank) * 2
           for (const b of obstacles) {
             score +=
-              Math.max(0, b.radius + (b.radius > 0.19 ? 0.15 : 0.09) - ground.distanceTo(b.center)) * 3
+              Math.max(0, b.radius + (b.radius > 0.19 ? 0.15 : 0.095) - ground.distanceTo(b.center)) * 3.2
           }
-          for (const other of sites)
-            score += Math.max(0, 0.112 + other.scale * 0.72 - ground.distanceTo(other.dir)) * 3
         }
         if (score < cost) {
           best.copy(view)

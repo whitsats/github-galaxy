@@ -1,23 +1,49 @@
 import * as T from 'three'
 import { fitHelmet } from './helmet'
+import type { Expression } from './gestures'
 import { birdFabric } from './birdFabric'
 import {
   type XYZ,
   matte,
   satin,
+  brass,
+  collapseStatic,
   glass,
   shine,
   joint,
   part,
   egg,
   line,
+  starShape,
   surface,
   bundle,
 } from './mascotGeometry'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 
-type Action = 'idle' | 'wave' | 'walk' | 'point'
-type Stance = { balance: number; pitch: number; slope: number; jump: number; pace: number; cycle: number }
+type Action =
+  | 'idle'
+  | 'wave'
+  | 'waveLeft'
+  | 'walk'
+  | 'point'
+  | 'fly'
+  | 'poseA'
+  | 'poseB'
+  | 'cheer'
+  | 'chat'
+  | 'stargaze'
+type Stance = {
+  balance: number
+  pitch: number
+  slope: number
+  jump: number
+  pace: number
+  cycle: number
+  expression?: Expression
+  actionWeight?: number
+  glance?: number
+  pass?: { arm: number; lift: number; weight: number }
+}
 type Mascot = { root: T.Group; update: (t: number, action: Action, stance?: Stance) => void }
 const { sin, cos, PI } = Math
 const TAU = PI * 2
@@ -381,15 +407,28 @@ export function createBird(): Mascot {
   return {
     root,
     update(t, action) {
+      const flying = action === 'fly'
       const step = action === 'walk' ? sin(9 * t) : 0
       const breath = sin(t * 2.55)
-      torso.position.y = 0.009 * breath + 0.045 * Math.abs(step)
-      torso.rotation.z = -0.025 * sin(t * 2.03) + (action === 'wave' ? 0.06 : 0) + step * 0.05
-      torso.rotation.y = 0.055 * sin(t * 1.34) + step * 0.09
+      const flap = flying ? sin(t * 22) : 0
+      torso.position.y = flying ? 0.055 * cos(t * 22) : 0.009 * breath + 0.045 * Math.abs(step)
+      torso.rotation.x = flying ? 0.16 + 0.05 * flap : 0
+      torso.rotation.z = flying
+        ? 0.04 * sin(t * 11)
+        : -0.025 * sin(t * 2.03) + (action === 'wave' ? 0.06 : 0) + step * 0.05
+      torso.rotation.y = flying ? 0 : 0.055 * sin(t * 1.34) + step * 0.09
       const blink = 1 - 0.935 * Math.exp(-(((t % 4.7) - 3.7) ** 2) / 0.004)
       eyes.forEach((eye) => (eye.scale.y = blink))
       wings.forEach((wing, i) => {
         const s = i === 0 ? -1 : 1
+        if (flying) {
+          wing.rotation.z = s * (1.02 + 0.78 * flap)
+          wing.rotation.x = 0.22 + 0.24 * cos(t * 22)
+          wing.rotation.y = -s * 0.24
+          legs[i].rotation.x = 0.72 + 0.08 * flap
+          legs[i].position.y = 0.295
+          return
+        }
         wing.rotation.z = s * (0.13 + 0.065 * breath)
         wing.rotation.x = -step * s * 0.63
         wing.rotation.y = 0
@@ -417,7 +456,33 @@ function circle(
   color: string,
   material = satin,
 ) {
-  return part(parent, new T.TorusGeometry(r, thickness, 10, 40), color, center, material)
+  return part(
+    parent,
+    new T.TorusGeometry(r, thickness, thickness < 0.02 ? 6 : 10, 40),
+    color,
+    center,
+    material,
+  )
+}
+
+// A curved blue horizon beneath the moving specular reflection. Baked into the
+// lens vertices so even the small flight model needs no extra transparent pass.
+function portholeLens(win: T.Group, side: number) {
+  const lens = egg(win, '#17457c', [0, 0, 0.07], [0.184, 0.184, 0.104], glass)
+  const { position, color } = lens.geometry.attributes
+  const tint = new T.Color()
+  const blue = new T.Color('#329ed6')
+  const edge = new T.Color('#53d7ea')
+  for (let i = 0; i < position.count; i++) {
+    const height = (side * position.getX(i)) / 0.184
+    const depth = Math.abs(position.getZ(i)) / 0.104
+    const sky = T.MathUtils.smoothstep(height + 0.45 * depth, 0.36, 0.79)
+    tint
+      .fromBufferAttribute(color, i)
+      .lerp(blue, sky)
+      .lerp(edge, (1 - depth) ** 2)
+    color.setXYZ(i, tint.r, tint.g, tint.b)
+  }
 }
 
 export function createShip() {
@@ -460,11 +525,34 @@ export function createShip() {
   )
   part(ship, profile, null, [0, 0, 0], satin)
   for (const s of [-1, 1]) {
+    // The sweep of the pilot wings follows the hull on both sides of the nose.
+    const badge = new T.ShapeGeometry(starShape(0.097))
+    part(ship, badge, '#e64232', [0.502, 0, s * 0.374], satin).rotation.y = s === 1 ? 0.29 : PI - 0.29
+    for (const side of [-1, 1]) {
+      for (const [start, width, span, color] of [
+        [0.573, 0.014, 0.62, slate],
+        [0.554, 0.01, 0.4, gold],
+      ] as const) {
+        const wing = surface(10, 2, (u, v) => {
+          const t = side === 1 ? u : 1 - u
+          const a = (s * PI) / 2 + side * (0.235 + span * t)
+          const p = hull.getPoint(start + width * v + 0.011 * t)
+          return [p.x, (p.y + 0.004) * cos(a), (p.y + 0.004) * sin(a)]
+        })
+        part(ship, wing, color, [0, 0, 0], satin)
+      }
+      // Recessed cooling slots just above the fin roots.
+      for (let j = 0; j < 3; j++) {
+        const a = (s * PI) / 2 + side * (0.61 + 0.15 * j)
+        const slot = egg(ship, slate, [-0.27, 0.388 * cos(a), 0.388 * sin(a)], [0.047, 0.012, 0.019], satin)
+        slot.rotation.set(a, 0, 0.19, 'XYZ')
+      }
+    }
     const win = joint(ship, 0.092, 0, 0.382 * s)
     win.rotation.y = s === 1 ? 0 : PI
     egg(win, slate, [0, 0, 0.013], [0.258, 0.258, 0.079], satin)
-    circle(win, 0.215, 0.039, [0, 0, 0.083], gold)
-    egg(win, '#21679a', [0, 0, 0.07], [0.184, 0.184, 0.104], glass)
+    circle(win, 0.215, 0.039, [0, 0, 0.083], '#ffc256', brass)
+    portholeLens(win, s)
     circle(win, 0.181, 0.011, [0, 0, 0.098], slate)
     line(
       win,
@@ -515,7 +603,8 @@ export function createShip() {
       )
       egg(ship, '#d84436', [-0.515, s * 0.366, side * 0.099], [0.069, 0.034, 0.012], satin, 0.18 * s)
     }
-    egg(ship, red, [-0.625, 0, 0.292 * s], [0.353, 0.079, 0.093], satin)
+    const rudder = new T.SphereGeometry(1, 24, 20).scale(0.353, 0.079, 0.093)
+    part(ship, rudder, red, [-0.625, 0, 0.292 * s], satin)
   }
   for (let i = 0; i < 14; i++) {
     const a = (TAU * i) / 14
@@ -525,10 +614,11 @@ export function createShip() {
   circle(ship, 0.361, 0.009, [-0.369, 0, 0], '#dd9765').rotation.y = PI / 2
   circle(ship, 0.287, 0.014, [-0.642, 0, 0], '#759cc1').rotation.y = PI / 2
   circle(ship, 0.29, 0.033, [-0.61, 0, 0], ivory).rotation.y = PI / 2
-  circle(ship, 0.299, 0.022, [0.67, 0, 0], gold).rotation.y = PI / 2
+  circle(ship, 0.299, 0.022, [0.67, 0, 0], '#ffc256', brass).rotation.y = PI / 2
   part(ship, new T.CylinderGeometry(0.234, 0.269, 0.139, 36), slate, [-0.808, 0, 0], satin).rotation.z =
     -PI / 2
   circle(ship, 0.236, 0.044, [-0.882, 0, 0], '#7f93b7').rotation.y = PI / 2
+  collapseStatic(ship)
   const flame = surface(
     32,
     30,
@@ -542,23 +632,63 @@ export function createShip() {
         T.MathUtils.smoothstep(-x + Math.abs(y) * 2, 0.98, 1.62),
       ),
   )
-  part(ship, flame, null, [0, 0, 0], shine)
-  bundle(ship)
+  // Keep the thruster plume separate from the static hull bundle so touchdown can shut it off.
+  const plume = joint(ship, -0.89, 0, 0)
+  flame.translate(0.89, 0, 0)
+  part(plume, flame, null, [0, 0, 0], shine)
+  ship.userData.flame = plume
   return ship
 }
 
-export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
+function lifeSupport(body: T.Group, blue: string, trim: string) {
+  part(body, new RoundedBoxGeometry(0.66, 0.594, 0.377, 3, 0.117), blue, [0, 0.035, -0.277], satin)
+  part(body, new RoundedBoxGeometry(0.588, 0.355, 0.08, 2, 0.04), trim, [0, 0.084, -0.456], satin)
+  part(body, new RoundedBoxGeometry(0.49, 0.244, 0.04, 2, 0.02), '#213554', [0, 0.084, -0.49], satin)
+  part(body, new T.ShapeGeometry(starShape(0.087)), '#fff0be', [0.123, 0.084, -0.512], satin).rotation.y =
+    PI
+  for (let i = 0; i < 3; i++) {
+    const light = new RoundedBoxGeometry(0.047, 0.115, 0.018, 1, 0.009)
+    part(body, light, i === 2 ? '#526a85' : '#6fffea', [-0.055 - 0.066 * i, 0.084, -0.512], satin)
+  }
+  for (const x of [-0.114, 0, 0.114]) {
+    part(body, new RoundedBoxGeometry(0.086, 0.025, 0.025, 1, 0.01), '#182943', [x, -0.145, -0.46], satin)
+  }
+}
+
+type SuitOptions = { visitor?: boolean; chart?: boolean; trim?: string; swappable?: boolean }
+export function createAstronaut(
+  avatarUrl?: string,
+  options: SuitOptions = {},
+): Mascot & {
+  legs: T.Group[]
+  elbows: T.Group[]
+  setPortrait: (url?: string) => (() => void) | undefined
+} {
   const root = new T.Group()
   const ivory = '#fff3db',
     blue = '#384e76',
-    orange = visitor ? '#32c7bc' : '#ff9135'
+    accent = options.trim ?? (options.visitor ? '#32c7bc' : '#ff9135')
   const body = joint(root, 0, 0.69)
   const helmet = joint(body, 0, 0.685, 0)
-  part(body, new RoundedBoxGeometry(0.66, 0.594, 0.377, 4, 0.117), blue, [0, 0.035, -0.277], satin)
-  part(body, new RoundedBoxGeometry(0.588, 0.355, 0.08, 4, 0.059), orange, [0, 0.084, -0.456], satin)
-  egg(body, ivory, [0, -0.056, 0], [0.352, 0.422, 0.291], satin)
+  const chart = options.chart ? joint(body, 0, -0.06, 0.445) : null
+  if (chart) {
+    part(chart, new RoundedBoxGeometry(0.49, 0.265, 0.045, 2, 0.019), blue, [0, 0, 0], satin)
+    part(chart, new T.BoxGeometry(0.44, 0.218, 0.01), '#176884', [0, 0, 0.023], shine)
+    const points: XYZ[] = [
+      [-0.174, -0.037, 0.03],
+      [-0.071, 0.046, 0.03],
+      [0.058, -0.047, 0.03],
+      [0.151, 0.055, 0.03],
+    ]
+    line(chart, '#61d7df', 0.007, points, shine, false)
+    for (const p of points) egg(chart, '#fff5ad', p, [0.023, 0.023, 0.01], shine)
+    chart.rotation.x = 0.55
+    chart.visible = false
+  }
+  lifeSupport(body, blue, accent)
+  egg(body, ivory, [0, -0.056, 0], [0.352, 0.422, 0.291], matte)
   egg(body, blue, [0, -0.2, 0], [0.347, 0.088, 0.285])
-  part(body, new RoundedBoxGeometry(0.142, 0.079, 0.036, 2, 0.019), orange, [0, -0.21, 0.286], satin)
+  part(body, new RoundedBoxGeometry(0.142, 0.079, 0.036, 2, 0.019), accent, [0, -0.21, 0.286], satin)
   part(body, new RoundedBoxGeometry(0.074, 0.036, 0.016, 2, 0.005), ivory, [0, -0.21, 0.306], satin)
   for (const s of [-1, 1]) {
     line(
@@ -576,12 +706,12 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
     part(
       body,
       new RoundedBoxGeometry(0.113, 0.237, 0.123, 3, 0.051),
-      orange,
+      accent,
       [s * 0.319, 0.034, -0.25],
       satin,
     )
   }
-  const collar = circle(body, 0.286, 0.052, [0, 0.174, 0], orange)
+  const collar = circle(body, 0.286, 0.052, [0, 0.174, 0], accent)
   collar.rotation.x = PI / 2
   part(body, new RoundedBoxGeometry(0.347, 0.229, 0.065, 4, 0.044), blue, [0, 0.036, 0.282], satin)
   for (const s of [-1, 1]) {
@@ -599,7 +729,7 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
   }
   line(
     body,
-    orange,
+    accent,
     0.013,
     [
       [-0.022, -0.024, 0.32],
@@ -607,7 +737,8 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
     ],
     satin,
   )
-  const eyes = fitHelmet(helmet, avatarUrl)
+  const { eyes, setPortrait } = fitHelmet(helmet, accent, !!avatarUrl || !!options.swappable)
+  if (avatarUrl) setPortrait(avatarUrl)
   const trim = Array.from({ length: 49 }, (_, i): XYZ => {
     const a = (i * TAU) / 48
     return [0.598 * cos(a), 0.571 * sin(a), -0.146]
@@ -615,20 +746,10 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
   line(helmet, '#bcbac3', 0.011, trim, satin, false)
   for (const s of [-1, 1]) {
     egg(helmet, blue, [0.58 * s, -0.042, 0], [0.091, 0.207, 0.217], satin)
-    egg(helmet, orange, [0.626 * s, -0.042, 0], [0.077, 0.16, 0.164], satin)
+    egg(helmet, accent, [0.626 * s, -0.042, 0], [0.077, 0.16, 0.164], satin)
     egg(helmet, ivory, [0.666 * s, -0.042, 0], [0.048, 0.083, 0.09], satin)
     egg(helmet, blue, [0.707 * s, -0.042, 0], [0.015, 0.048, 0.048], satin)
     egg(helmet, '#7cffff', [0.721 * s, -0.042, 0], [0.009, 0.024, 0.024], shine)
-    for (let j = 0; j < 3; j++) {
-      egg(
-        helmet,
-        blue,
-        [s * (0.466 + j * 0.02), 0.317 - j * 0.038, 0.213],
-        [0.023, 0.012, 0.02],
-        satin,
-        s * -0.75,
-      )
-    }
   }
   line(
     helmet,
@@ -641,7 +762,7 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
     ],
     satin,
   )
-  egg(helmet, orange, [0.636, 0.509, 0], [0.072, 0.072, 0.072], satin)
+  egg(helmet, accent, [0.636, 0.509, 0], [0.072, 0.072, 0.072], satin)
   egg(helmet, '#fff197', [0.618, 0.535, 0.063], [0.025, 0.026, 0.014], shine)
   const arms: T.Group[] = [],
     elbows: T.Group[] = [],
@@ -649,69 +770,254 @@ export function createAstronaut(avatarUrl?: string, visitor = false): Mascot {
   for (const s of [-1, 1]) {
     const arm = joint(body, 0.298 * s, 0.104, 0.008)
     arms.push(arm)
-    egg(arm, ivory, [0, -0.154, 0], [0.134, 0.22, 0.134], satin)
-    egg(arm, orange, [0, -0.055, 0], [0.14, 0.06, 0.14], satin)
+    egg(arm, ivory, [0, -0.154, 0], [0.134, 0.22, 0.134], matte)
+    egg(arm, accent, [0, -0.055, 0], [0.14, 0.06, 0.14], matte)
     const elbow = joint(arm, 0, -0.217, 0.003)
     elbows.push(elbow)
-    egg(elbow, blue, [0, -0.017, 0], [0.137, 0.027, 0.141], satin)
-    egg(elbow, orange, [0, -0.064, 0], [0.137, 0.077, 0.137], satin)
-    egg(elbow, blue, [0, -0.186, 0], [0.132, 0.152, 0.127], satin)
-    egg(elbow, blue, [-0.081 * s, -0.149, 0.078], [0.071, 0.088, 0.076], satin)
+    egg(elbow, blue, [0, -0.017, 0], [0.137, 0.027, 0.141], matte)
+    egg(elbow, accent, [0, -0.064, 0], [0.137, 0.077, 0.137], matte)
+    egg(elbow, blue, [0, -0.186, 0], [0.132, 0.152, 0.127], matte)
+    egg(elbow, blue, [-0.081 * s, -0.149, 0.078], [0.071, 0.088, 0.076], matte)
     const leg = joint(root, 0.188 * s, 0.411, 0.012 - 0.052 * s)
     legs.push(leg)
     egg(leg, ivory, [0, -0.12, 0], [0.142, 0.199, 0.138], satin)
-    egg(leg, orange, [0, -0.218, 0], [0.15, 0.063, 0.15], satin)
+    egg(leg, accent, [0, -0.218, 0], [0.15, 0.063, 0.15], satin)
     part(leg, new RoundedBoxGeometry(0.278, 0.185, 0.384, 4, 0.076), blue, [0, -0.306, 0.053], satin)
-    part(leg, new RoundedBoxGeometry(0.283, 0.064, 0.396, 4, 0.026), '#243552', [0, -0.376, 0.053], satin)
+    part(leg, new RoundedBoxGeometry(0.283, 0.064, 0.396, 2, 0.026), '#243552', [0, -0.376, 0.053], satin)
     part(leg, new RoundedBoxGeometry(0.209, 0.036, 0.029, 2, 0.011), ivory, [0, -0.319, 0.242], satin)
   }
   bundle(root)
   return {
     root,
+    legs,
+    elbows,
+    setPortrait,
     update(t, action, stance) {
       const { balance = 0, jump = 0, pace = 0, pitch = 0, slope = 0, cycle = 0 } = stance || {}
       const step = pace * sin(cycle),
         breath = sin(t * 2.1)
+      const cheerHop = action === 'cheer' ? Math.max(0, sin(t * 7.2)) ** 2 * 0.12 : 0
+      const blend = stance?.actionWeight ?? 1
+      const posing = action === 'poseA' || action === 'poseB'
+      const { gesture, weight = 0 } = stance?.expression ?? {}
+      if (chart) {
+        chart.visible = gesture === 'chart' && weight > 0.35
+        if (chart.visible) chart.scale.setScalar(Math.min(1, (weight - 0.35) * 2))
+      }
       body.position.set(
-        -0.03 + 0.021 * breath + 0.034 * step,
-        0.69 + Math.abs(step) * 0.042 + breath * 0.012 + 0.036 * jump,
+        (posing ? 0 : -0.03) + 0.021 * breath + 0.034 * step,
+        0.69 + Math.abs(step) * 0.042 + breath * 0.012 + 0.036 * jump + cheerHop,
         0.006,
       )
       body.rotation.set(
-        -0.136 * pitch + 0.105 * pace,
-        -step * 0.13,
-        0.035 + balance * (1 - pace) + 0.022 * breath + step * 0.06,
+        -0.136 * pitch + 0.105 * pace + (action === 'stargaze' ? -0.09 * blend : 0),
+        -step * 0.13 + (action === 'chat' ? sin(t * 2.4) * 0.07 * blend : 0),
+        posing ? 0.014 * breath : 0.035 + balance * (1 - pace) + 0.022 * breath + step * 0.06,
       )
       // Tilt from the neck, keeping the visor clear of the jacket.
-      const lift = -0.55 * pitch - 0.026 * breath
+      const gazeLift =
+        action === 'stargaze'
+          ? -0.34
+          : action === 'chat'
+            ? sin(t * 5.2) * 0.09 - 0.04
+            : action === 'cheer'
+              ? -0.14 + sin(t * 7.2) * 0.06
+              : posing
+                ? -0.04
+                : 0
+      let lift = -0.55 * pitch - 0.026 * breath + gazeLift * blend
+      let look = 0
+      if (gesture === 'inspect' || gesture === 'lean') {
+        const crouch = gesture === 'inspect'
+        body.position.y -= weight * (crouch ? 0.125 : 0.048)
+        body.rotation.x += weight * (crouch ? 0.32 : 0.22)
+        body.rotation.z += weight * (crouch ? -0.15 : 0.11)
+        lift += weight * (0.28 + 0.045 * breath)
+        look = weight * (crouch ? 0.32 : -0.31) + weight * 0.13 * sin(t * 2)
+      } else if (gesture === 'catch' || gesture === 'follow') {
+        lift -= weight * (0.32 + 0.09 * sin(t * 1.9))
+        look = weight * (gesture === 'catch' ? 0.4 : 0.53 * sin(t * 1.45))
+        body.rotation.z -= weight * (gesture === 'catch' ? 0.13 : 0.11 * sin(t * 1.45))
+      } else if (gesture === 'warm' || gesture === 'brush' || gesture === 'chart') {
+        lift += weight * (gesture === 'chart' ? 0.29 : 0.18)
+        look = weight * (gesture === 'brush' ? -0.42 : 0.1 * sin(t * 2.1))
+        if (gesture === 'warm') body.rotation.z += weight * 0.025 * sin(t * 19)
+      } else if (gesture === 'stretch') {
+        lift -= weight * 0.23
+        body.rotation.z += weight * 0.19 * sin(t * 1.8)
+      } else if (gesture === 'balance') {
+        body.rotation.z += step * 0.055 * weight
+        lift += 0.1 * weight
+      }
       helmet.position.set(0, 0.185 + 0.5 * cos(lift), 0.5 * sin(lift))
+      const headYaw =
+        action === 'poseA'
+          ? 0.06 + 0.03 * sin(t * 1.4)
+          : action === 'poseB'
+            ? -0.06 + 0.03 * sin(t * 1.4)
+            : action === 'chat'
+              ? 0.16 * sin(t * 1.9)
+              : 0.12 * sin(t * 1.13) - step * 0.055
+      const headRoll =
+        action === 'poseA'
+          ? -0.045
+          : action === 'poseB'
+            ? 0.045
+            : action === 'wave'
+              ? 0.102
+              : action === 'waveLeft'
+                ? -0.098
+                : action === 'cheer'
+                  ? 0.11 * sin(t * 4.5)
+                  : action === 'stargaze'
+                    ? 0.09 * sin(t * 1.1)
+                    : -0.044 * sin(t * 1.77) + balance * 0.42 * (1 - pace)
       helmet.rotation.set(
         lift,
-        0.08 * sin(t * 1.13) - step * 0.055,
-        -0.044 * sin(t * 1.77) + balance * 0.42 * (1 - pace) + (action === 'wave' ? 0.102 : 0),
+        T.MathUtils.lerp(0.12 * sin(t * 1.13), headYaw, blend) + look + (stance?.glance ?? 0),
+        T.MathUtils.lerp(-0.044 * sin(t * 1.77), headRoll, blend),
         'YXZ',
       )
       eyes.scale.y = 1 - 0.91 * Math.exp(-(((t % 4.6) - 3.4) ** 2) / 0.004)
       arms.forEach((arm, i) => {
         const s = i === 0 ? -1 : 1
         arm.rotation.z = s * (0.337 + 0.044 * breath + 0.82 * jump)
+        arm.rotation.y = 0
         arm.rotation.x = step * s * 0.72 - 0.096 + 0.12 * s
         elbows[i].rotation.x = -0.285 - 0.11 * s - 0.082 * breath - 0.25 * pace
-        if (i === 1 && action === 'wave') {
+        elbows[i].rotation.z = -s * 0.118
+        const restZ = arm.rotation.z,
+          restX = arm.rotation.x
+        const elbowZ = elbows[i].rotation.z,
+          elbowX = elbows[i].rotation.x
+        const pass = stance?.pass
+        if (pass && i === pass.arm) {
+          arm.rotation.z = s * (1.27 + pass.lift * 0.61)
+          arm.rotation.y = -s * 0.73 * pass.weight
+          arm.rotation.x = -0.32
+          elbows[i].rotation.z = s * (0.15 + 0.22 * pass.lift)
+          elbows[i].rotation.x = -0.4
+        } else if (action === 'poseA') {
+          if (i === 1) {
+            // Right arm raised in a friendly, steady photo wave
+            arm.rotation.z = 2.02 + 0.15 * sin(t * 4.2)
+            arm.rotation.x = -0.22
+            elbows[i].rotation.z = 0.26
+            elbows[i].rotation.x = -0.32
+          } else {
+            // Left arm jaunty hip-rest stance
+            arm.rotation.z = -0.78
+            arm.rotation.x = -0.16
+            elbows[i].rotation.z = 0.72
+            elbows[i].rotation.x = -0.45
+          }
+        } else if (action === 'poseB') {
+          if (i === 0) {
+            // Left arm raised high mirroring explorer for a balanced duo photo silhouette
+            arm.rotation.z = -2.06 - 0.14 * sin(t * 4.2 + 0.7)
+            arm.rotation.x = -0.22
+            elbows[i].rotation.z = -0.26
+            elbows[i].rotation.x = -0.32
+          } else {
+            // Right arm cheerful open gesture
+            arm.rotation.z = 1.15 + 0.08 * sin(t * 2.4)
+            arm.rotation.x = -0.34
+            elbows[i].rotation.z = 0.18
+            elbows[i].rotation.x = -0.38
+          }
+        } else if (action === 'cheer') {
+          arm.rotation.z = s * (2.05 + 0.22 * sin(t * 8 + i))
+          arm.rotation.x = -0.28
+          elbows[i].rotation.z = s * 0.22
+        } else if (action === 'chat') {
+          if (i === 1) {
+            arm.rotation.z = 1.18 + 0.18 * sin(t * 4.8)
+            arm.rotation.x = -0.42
+            elbows[i].rotation.x = -0.52
+          } else {
+            arm.rotation.z = -0.52
+            arm.rotation.x = -0.24
+          }
+        } else if (action === 'stargaze') {
+          arm.rotation.z = s * 0.42
+          arm.rotation.x = -0.18
+          if (i === 0) {
+            arm.rotation.z = -1.22
+            arm.rotation.x = -0.58
+          }
+        } else if (i === 1 && action === 'wave') {
           arm.rotation.z = 1.95 + 0.276 * sin(t * 9)
           arm.rotation.x = -0.24
           elbows[i].rotation.z = 0.29
-        } else {
-          elbows[i].rotation.z = -s * 0.118
-          if (i === 0 && action === 'point') {
-            arm.rotation.z = -1.39
-            arm.rotation.x = -0.31
+        } else if (i === 0 && action === 'waveLeft') {
+          arm.rotation.z = -1.95 - 0.276 * sin(t * 9 + 0.4)
+          arm.rotation.x = -0.24
+          elbows[i].rotation.z = -0.29
+        } else if (i === 0 && action === 'point') {
+          arm.rotation.z = -1.39
+          arm.rotation.x = -0.31
+        }
+        // Bring a greeting in front of the visor when seen in profile.
+        if (
+          stance?.glance !== undefined &&
+          ((action === 'wave' && i === 1) || (action === 'waveLeft' && i === 0))
+        ) {
+          arm.rotation.y = -s * 0.85 * blend
+          arm.rotation.z = s * (1.53 + 0.33 * sin(t * 8))
+          elbows[i].rotation.z = s * (0.24 + 0.29 * sin(t * 8 - 0.54))
+        }
+        if (blend !== 1) {
+          arm.rotation.z = T.MathUtils.lerp(restZ, arm.rotation.z, blend)
+          arm.rotation.x = T.MathUtils.lerp(restX, arm.rotation.x, blend)
+          elbows[i].rotation.z = T.MathUtils.lerp(elbowZ, elbows[i].rotation.z, blend)
+          elbows[i].rotation.x = T.MathUtils.lerp(elbowX, elbows[i].rotation.x, blend)
+        }
+        // Blend the shoulders and elbows independently of foot planting.
+        if (gesture) {
+          const reach = (spread: number, forward: number, bend: number, inward = 0) => {
+            const lerp = T.MathUtils.lerp
+            arm.rotation.z = lerp(arm.rotation.z, spread * s, weight)
+            arm.rotation.x = lerp(arm.rotation.x, -forward, weight)
+            elbows[i].rotation.x = lerp(elbows[i].rotation.x, -bend, weight)
+            elbows[i].rotation.z = lerp(elbows[i].rotation.z, -s * inward, weight)
+          }
+          switch (gesture) {
+            case 'warm':
+              reach(-0.35, 1.14 + s * 0.15 * sin(t * 14), 0.61, 0.58)
+              break
+            case 'brush':
+              if (i) reach(-0.63, 1.15, 0.13 + 0.35 * sin(t * 8), 0.94)
+              else reach(0.04, 0.82, 0.52, 0.47)
+              break
+            case 'chart':
+              reach(0.03, 0.98, 0.94 + 0.08 * sin(t * 5), 0.42)
+              break
+            case 'stretch':
+              reach(2.02 + 0.12 * breath, 0.19, 0.28)
+              break
+            case 'inspect':
+              if (i) reach(0.49, 0.55 + 0.15 * breath, 0.27)
+              else reach(0.8, -0.48, 0.17)
+              break
+            case 'lean':
+              reach(0.5, -0.58, 0.24)
+              break
+            case 'catch':
+              if (i) reach(1.53 + 0.22 * breath, 0.61, 1.08)
+              else reach(0.72, -0.27, 0.08)
+              break
+            case 'follow':
+              reach(0.91 + 0.21 * s * breath, -0.33, 0.25)
+              break
+            case 'balance':
+              reach(0.89 + 0.13 * s * step, 0.22 - s * step * 0.3, 0.35)
+              break
           }
         }
         const leg = legs[i]
         // Boot soles stay planted through the support phase of the stride.
         const swing = pace * Math.max(0, s * cos(cycle))
-        leg.rotation.y = 0.16 * s
+        leg.rotation.y = (posing ? 0.2 : 0.16) * s
         leg.rotation.x = -s * step * 0.24 - s * jump * 0.41
         leg.position.z = 0.012 - 0.052 * s + s * step * 0.129
         leg.position.y = 0.41 + s * slope * 0.5 + 0.102 * swing + 0.092 * jump * (1 + s * 0.38)

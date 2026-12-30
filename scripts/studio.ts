@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { locals } from '../src/sites'
 import { marks, lang, graphUser, type Repo } from '../src/model'
 import { createCritter } from '../src/critters'
+import { createBird } from '../src/mascots'
 import { buildPlanet, release } from '../src/galaxy'
 import { groundCover } from '../src/finishes'
 import { portraitName, stampName } from '../src/portrait'
@@ -99,6 +100,30 @@ export function portraits() {
     }
     miniature(repo, 'mini-' + portraitName(name))
   }
+  // Render a crisp 512x512 studio-lit 3D W-cap bird portrait to replace the legacy 2D pixel sprite.
+  const bird = createBird()
+  bird.update(0.6, 'wave')
+  bird.root.rotation.set(0.05, 0.34, -0.04)
+  const bBox = new T.Box3().setFromObject(bird.root, true)
+  const bDim = bBox.getSize(new T.Vector3())
+  const bCenter = bBox.getCenter(new T.Vector3())
+  const bSide = Math.max(bDim.x, bDim.y) * 0.56
+  const bEye = new T.OrthographicCamera(-bSide, bSide, bSide, -bSide, 0.01, 40)
+  bEye.position.copy(bCenter)
+  bEye.position.z += 8
+  renderer.setSize(512, 512)
+  bird.root.traverse((m) => {
+    if (m instanceof T.Mesh && m.material.isMeshStandardMaterial) {
+      m.receiveShadow = true
+      m.castShadow = true
+    }
+  })
+  scene.add(bird.root)
+  renderer.render(scene, bEye)
+  output['__bird_png__'] = renderer.domElement.toDataURL('image/png')
+  scene.remove(bird.root)
+  release(bird.root)
+
   texture.dispose()
   pmrem.dispose()
   room.dispose()

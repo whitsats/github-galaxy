@@ -112,18 +112,53 @@ test('a milestone keeps its peak as it closes and as the timeline rewinds', () =
   assert.deepEqual(sitesAt(events, 0, 0), [cloud])
 })
 
-test('the flight uses one monotonic clock with overlapping craft and crew', () => {
+test('the flight uses one monotonic clock for touchdown, bird departure and crew disembark', () => {
   const start = flightAt(-1)
-  assert.deepEqual(start, { t: 0, travel: 0, approach: 0, craft: 1, crew: 0, orbit: 1 })
+  assert.deepEqual(start, {
+    t: 0,
+    orbit: 1,
+    bird: 0,
+    approach: 0,
+    travel: 0,
+    touchdown: 0,
+    craft: 1,
+    crew: 0,
+    pilotExit: 0,
+    visitorExit: 0,
+  })
   let last = start
-  let overlap = false
+  let landedBeforeExit = false
+  let staggeredCrew = false
   for (let ms = 0; ms <= FLIGHT_MS; ms += 5) {
     const now = flightAt(ms)
-    assert.ok(now.approach >= last.approach && now.travel >= last.travel && now.crew >= last.crew)
+    assert.ok(
+      now.approach >= last.approach &&
+        now.travel >= last.travel &&
+        now.touchdown >= last.touchdown &&
+        now.bird >= last.bird &&
+        now.crew >= last.crew &&
+        now.pilotExit >= last.pilotExit &&
+        now.visitorExit >= last.visitorExit,
+    )
     assert.ok(now.orbit <= last.orbit && now.craft <= last.craft)
-    if (now.crew > 0 && now.craft > 0) overlap = true
+    // Crew only begins walking out once the rocket has touched down on the pad.
+    if (now.crew > 0) assert.equal(now.travel, 1)
+    if (now.travel === 1 && now.crew === 0) landedBeforeExit = true
+    if (now.pilotExit > 0 && now.visitorExit === 0) staggeredCrew = true
     last = now
   }
-  assert.equal(overlap, true)
-  assert.deepEqual(flightAt(FLIGHT_MS + 1), { t: 1, travel: 1, approach: 1, craft: 0, crew: 1, orbit: 0 })
+  assert.equal(landedBeforeExit, true)
+  assert.equal(staggeredCrew, true)
+  assert.deepEqual(flightAt(FLIGHT_MS + 1), {
+    t: 1,
+    orbit: 0,
+    bird: 1,
+    approach: 1,
+    travel: 1,
+    touchdown: 1,
+    craft: 0,
+    crew: 1,
+    pilotExit: 1,
+    visitorExit: 1,
+  })
 })

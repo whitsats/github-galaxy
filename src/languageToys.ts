@@ -217,19 +217,24 @@ function mushrooms(k: Kit, i: number) {
   }
 }
 
-const models = new Map<string, (k: Kit, i: number) => void>([
-  ['HTML', house],
-  ['JavaScript', beacon],
-  ['CSS', flower],
-  ['Java', coffee],
-  ['Ruby', mine],
-  ['Python', mushrooms],
+const models = new Map<string, [number, (k: Kit, i: number) => void]>([
+  ['HTML', [0.205, house]],
+  ['JavaScript', [0.16, beacon]],
+  ['CSS', [0.145, flower]],
+  ['Java', [0.19, coffee]],
+  ['Ruby', [0.17, mine]],
+  ['Python', [0.18, mushrooms]],
 ])
 
+export function languageToyRadius(name: string) {
+  return models.get(name)?.[0]
+}
+
 export function languageToy(k: Kit, name: string, i: number): boolean {
-  const draw = models.get(name)
-  if (!draw) return false
-  k.block(0.14)
+  const entry = models.get(name)
+  if (!entry) return false
+  const [radius, draw] = entry
+  k.block(radius)
   draw(k, i)
   return true
 }

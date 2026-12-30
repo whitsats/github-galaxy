@@ -4,6 +4,7 @@ import {
   historyOf,
   lang,
   link,
+  marks,
   sortRepos,
   validName,
   type Universe,
@@ -11,24 +12,171 @@ import {
   type EventKind,
   type Entry,
 } from './model.ts'
-export const worker = (import.meta.env?.VITE_WORKER_URL || '').replace(/\/+$/, '')
-let session = ''
-const auth = new URLSearchParams(globalThis.location?.hash.slice(1))
-if (auth.has('session') || auth.has('auth_error')) {
-  session = (worker && auth.get('session')) || ''
-  auth.delete('session')
-  history.replaceState(null, '', location.pathname + location.search)
+
+const GITHUB_API = 'https://api.github.com'
+
+/** Classic PAT link with empty scopes: read-only access to public repos, GraphQL & public profile */
+export const TOKEN_CREATE_URL =
+  'https://github.com/settings/tokens/new?description=CodeOrbit%20(Read-only)&scopes='
+export const FINE_GRAINED_TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new'
+
+export type RateLimitInfo = {
+  remaining: number
+  limit: number
+  resetAt: number
 }
-export const loginError = !!worker && auth.has('auth_error')
-export const loggedIn = () => !!session
-export function logout() {
-  session = ''
+
+const tokenKeys = {
+  localStorage: 'galaxy_github_token_local',
+  sessionStorage: 'galaxy_github_token_session',
+}
+type TokenStorage = keyof typeof tokenKeys
+
+function readToken(kind: TokenStorage) {
+  try {
+    return globalThis[kind]?.getItem(tokenKeys[kind])?.trim() || ''
+  } catch {
+    return ''
+  }
+}
+
+function writeToken(kind: TokenStorage, value: string) {
+  try {
+    const storage = globalThis[kind]
+    if (!storage) return false
+    if (!value) storage.removeItem(tokenKeys[kind])
+    else storage.setItem(tokenKeys[kind], value)
+    return !value || readToken(kind) === value
+  } catch {
+    return false
+  }
+}
+
+let personalToken = readToken('localStorage')
+let personalPersistent = !!personalToken
+personalToken ||= readToken('sessionStorage')
+let lastRateLimit: RateLimitInfo | null = null
+let verification: AbortController | undefined
+let sessionController = new AbortController()
+
+export const authMode = (): 'pat' | 'guest' => (personalToken ? 'pat' : 'guest')
+export const loggedIn = () => authMode() === 'pat'
+export const tokenRemembered = () => personalPersistent
+export const rateLimitInfo = (): RateLimitInfo | null => lastRateLimit
+
+// Bind the entire operation (including cache reads and pagination) to one session.
+function sessionSignal(signal?: AbortSignal) {
+  return signal ? AbortSignal.any([signal, sessionController.signal]) : sessionController.signal
+}
+
+function resetAuthSession() {
+  sessionController.abort()
+  sessionController = new AbortController()
+  lastRateLimit = null
   for (const key of memory.keys()) if (key.startsWith('auth/')) memory.delete(key)
   for (const key of generations.keys()) if (key.startsWith('auth/')) generations.delete(key)
 }
-export function signIn() {
-  const base = new URL('./', location.href).href
-  location.assign(worker + '/login?app=' + encodeURIComponent(base))
+
+function persistPersonalToken(token: string, remember: boolean) {
+  personalToken = token
+  personalPersistent = remember && writeToken('localStorage', token)
+  if (!personalPersistent) writeToken('localStorage', '')
+  writeToken('sessionStorage', personalPersistent ? '' : token)
+  resetAuthSession()
+}
+
+export function clearPersonalToken() {
+  verification?.abort()
+  persistPersonalToken('', false)
+}
+
+export const logout = clearPersonalToken
+
+function expiredToken() {
+  // An old token expiring must not cancel validation of its replacement.
+  persistPersonalToken('', false)
+  return Error('GitHub Token 已失效，已切换回游客模式，请重新配置。')
+}
+
+function recordHeadersRateLimit(headers: Headers) {
+  const remaining = Number(headers.get('x-ratelimit-remaining'))
+  const limit = Number(headers.get('x-ratelimit-limit'))
+  const reset = Number(headers.get('x-ratelimit-reset')) * 1000
+  if (Number.isFinite(remaining) && Number.isFinite(limit) && limit > 0) {
+    lastRateLimit = {
+      remaining,
+      limit,
+      resetAt: Number.isFinite(reset) && reset > 0 ? reset : Date.now() + 3600000,
+    }
+  }
+}
+
+function recordGraphRateLimit(info?: { remaining?: number; limit?: number; resetAt?: string }) {
+  if (!info || typeof info.remaining !== 'number' || typeof info.limit !== 'number') return
+  const reset = info.resetAt ? Date.parse(info.resetAt) : NaN
+  lastRateLimit = {
+    remaining: info.remaining,
+    limit: info.limit,
+    resetAt: Number.isFinite(reset) ? reset : Date.now() + 3600000,
+  }
+}
+
+function rateLimitMessage(headers?: Headers, resetAt?: number) {
+  const reset = resetAt ?? (headers ? Number(headers.get('x-ratelimit-reset')) * 1000 : NaN)
+  const remaining = headers?.get('x-ratelimit-remaining')
+  if ((remaining === '0' || resetAt != null) && Number.isFinite(reset) && reset > Date.now()) {
+    const minutes = Math.ceil((reset - Date.now()) / 60000)
+    return `GitHub 暂时限制了访问，请在约 ${minutes} 分钟后重试。`
+  }
+  return 'GitHub 暂时限制了访问，请稍后再试。'
+}
+
+/**
+ * Verifies a user-supplied GitHub PAT directly against https://api.github.com/user,
+ * then saves it locally (sessionStorage by default, or localStorage if remembered).
+ */
+export async function connectPersonalToken(
+  raw: string,
+  remember: boolean,
+  signal?: AbortSignal,
+): Promise<{ login: string; avatar_url: string; rateLimit: RateLimitInfo | null }> {
+  const token = raw.trim()
+  if (!token) throw Error('请先粘贴 GitHub Token。')
+  if (/[\s\r\n]/.test(token)) throw Error('Token 格式不正确，请检查是否包含多余空格或换行。')
+  signal?.throwIfAborted()
+  verification?.abort()
+  const controller = new AbortController()
+  verification = controller
+  const check = AbortSignal.any([
+    controller.signal,
+    AbortSignal.timeout(15000),
+    ...(signal ? [signal] : []),
+  ])
+  try {
+    const res = await fetch(GITHUB_API + '/user', {
+      signal: check,
+      cache: 'no-store',
+      credentials: 'omit',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        Accept: 'application/vnd.github+json',
+      },
+    })
+    check.throwIfAborted()
+    if (res.status === 401) throw Error('Token 无效或已过期，请检查是否复制完整。')
+    if (res.status === 403 || res.status === 429) throw Error(rateLimitMessage(res.headers))
+    if (!res.ok) throw Error('暂时无法验证 Token，请检查网络后重试。')
+    const data = (await res.json()) as { login?: string; avatar_url?: string }
+    check.throwIfAborted()
+    if (!data?.login || !data?.avatar_url) {
+      throw Error('无法识别该 Token 对应的 GitHub 账号，请重试。')
+    }
+    persistPersonalToken(token, remember)
+    recordHeadersRateLimit(res.headers)
+    return { login: data.login, avatar_url: data.avatar_url, rateLimit: lastRateLimit }
+  } finally {
+    if (verification === controller) verification = undefined
+  }
 }
 
 // Only guest data is persisted. Keep the same keys across refreshes, but require
@@ -36,8 +184,9 @@ export function signIn() {
 type CacheEntry = { at: number; generation: number; data: unknown }
 const memory = new Map<string, CacheEntry>()
 const generations = new Map<string, number>()
-const ownerKey = (login: string) => (session ? 'auth/' : 'public-v3/') + login.toLowerCase()
+const ownerKey = (login: string) => (loggedIn() ? 'auth/' : 'public-v3/') + login.toLowerCase()
 const ttl = 3600000
+
 async function cache<T>(key: string, generation: number, update?: T): Promise<T | undefined> {
   const fresh = (entry?: CacheEntry) =>
     entry && entry.generation === generation && Date.now() - entry.at < ttl
@@ -70,65 +219,175 @@ async function cache<T>(key: string, generation: number, update?: T): Promise<T 
     /* Memory cache remains available in private browsing. */
   }
 }
-async function request(path: string, signal?: AbortSignal) {
-  const api = path.startsWith('/universe') || path === '/me'
-  const token = session
-  if (api && (!worker || !token)) throw Error('请先登录 GitHub。')
-  const res = await fetch((api ? worker : 'https://api.github.com') + path, {
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
+
+const HISTORY_FIELDS = `
+  releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+    nodes { tagName publishedAt url isPrerelease }
+  }
+  issues(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+    nodes { title createdAt closedAt state url }
+  }
+  pullRequests(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+    nodes { title createdAt mergedAt closedAt state url headRefName baseRefName }
+  }
+  milestones(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+    nodes { title createdAt closedAt state url }
+  }
+  defaultBranchRef {
+    name
+    target { ... on Commit { history(first: 10) { totalCount nodes { oid messageHeadline committedDate url } } } }
+  }
+`
+
+function universeQuery(single: boolean, history: boolean) {
+  const fragment = history ? 'PlanetHistory' : 'Planet'
+  const repositories = single
+    ? `repository(name: $repo, followRenames: false) { ...${fragment} }`
+    : `repositories(
+        first: $count, after: $cursor, privacy: PUBLIC, ownerAffiliations: [OWNER],
+        orderBy: {field: CREATED_AT, direction: DESC}
+      ) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { ...${fragment} }
+      }`
+  return `
+    query Universe($login: String!, ${single ? '$repo: String!' : '$count: Int!, $cursor: String'}) {
+      user: repositoryOwner(login: $login) { login avatarUrl ${repositories} }
+      rateLimit { cost remaining limit resetAt }
+    }
+    fragment ${fragment} on Repository {
+      id name url description homepageUrl createdAt isArchived isFork isEmpty
+      visibility owner { login } parent { nameWithOwner url visibility }
+      primaryLanguage { name }
+      languages(first: 25, orderBy: {field: SIZE, direction: DESC}) {
+        totalSize edges { size node { name color } }
+      }
+      ${history ? HISTORY_FIELDS : ''}
+    }
+  `
+}
+
+async function directGraphQL(
+  variables: Record<string, unknown>,
+  single: boolean,
+  history: boolean,
+  signal: AbortSignal,
+) {
+  const token = personalToken
+  if (!token) throw Error('请先配置 GitHub Token。')
+  const pending = AbortSignal.any([signal, AbortSignal.timeout(20000)])
+  const res = await fetch(GITHUB_API + '/graphql', {
+    method: 'POST',
+    signal: pending,
     cache: 'no-store',
     credentials: 'omit',
-    headers: api ? { Authorization: 'Bearer ' + token } : {},
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query: universeQuery(single, history), variables }),
   })
-  if (api && session !== token) throw new DOMException('Session ended', 'AbortError')
-  if (res.status === 404) throw Error('没有找到这个 GitHub 用户或公开仓库。')
-  if (api && res.status === 401) {
-    logout()
-    throw Error('登录已过期，请重新登录或用游客模式继续。')
-  }
+  pending.throwIfAborted()
+  recordHeadersRateLimit(res.headers)
+  if (res.status === 401) throw expiredToken()
   if (res.status === 403 || res.status === 429) {
-    const reset = Number(res.headers.get('x-ratelimit-reset')) * 1000
-    if (res.headers.get('x-ratelimit-remaining') === '0' && reset > Date.now() && Number.isFinite(reset)) {
-      const minutes = Math.ceil((reset - Date.now()) / 60000)
-      throw Error(`GitHub 暂时限制了访问，请在约 ${minutes} 分钟后重试。`)
+    throw Error(rateLimitMessage(res.headers))
+  }
+  if (!res.ok) throw Error('暂时无法连接 GitHub，请稍后重试。')
+  const json = await res.json()
+  pending.throwIfAborted()
+  recordGraphRateLimit(json?.data?.rateLimit)
+  if (json?.errors?.length) {
+    if (json.errors.some((e: { type?: string }) => e.type === 'RATE_LIMITED')) {
+      throw Error(rateLimitMessage(res.headers, lastRateLimit?.resetAt))
     }
-    throw Error('GitHub 暂时限制了访问，请稍后再试。')
+    if (json.errors.some((e: { type?: string }) => e.type === 'NOT_FOUND')) {
+      throw Error('没有找到这个 GitHub 用户或公开仓库。')
+    }
+    throw Error('部分公开记录暂时不可用。')
+  }
+  return json
+}
+
+async function request(path: string, signal: AbortSignal) {
+  const pat = personalToken
+  const headers: Record<string, string> = {}
+  if (pat) {
+    headers.Authorization = 'Bearer ' + pat
+    headers.Accept = 'application/vnd.github+json'
+  }
+  const pending = AbortSignal.any([signal, AbortSignal.timeout(20000)])
+  const res = await fetch(GITHUB_API + path, {
+    signal: pending,
+    cache: 'no-store',
+    credentials: 'omit',
+    headers,
+  })
+  pending.throwIfAborted()
+  // Search has a separate allowance. Do not replace the normal API quota in settings.
+  if (!path.startsWith('/search/')) recordHeadersRateLimit(res.headers)
+  if (res.status === 404) throw Error('没有找到这个 GitHub 用户或公开仓库。')
+  if (res.status === 401 && pat) throw expiredToken()
+  if (res.status === 403 || res.status === 429) {
+    throw Error(rateLimitMessage(res.headers))
   }
   if (res.status === 204) return []
   // GitHub reports an uninitialized repository as a conflict on /commits.
   if (res.status === 409 && path.includes('/commits?')) {
     const data = await res.json()
+    pending.throwIfAborted()
     if (/repository is empty/i.test(data.message)) return null
   }
   if (!res.ok) throw Error('暂时无法连接 GitHub，请稍后重试。')
   const data = await res.json()
-  if (api && session !== token) throw new DOMException('Session ended', 'AbortError')
+  pending.throwIfAborted()
   if (data.errors?.length) throw Error('部分公开记录暂时不可用。')
   return data
 }
-export const userInfo = () => request('/me')
-async function graph(login: string, signal: AbortSignal) {
-  const u = await request('/universe?login=' + login, signal)
-  const value = u.data.user
-  if (!value) throw Error('未找到该用户。')
+
+export async function userInfo(signal?: AbortSignal): Promise<{ login: string; avatar_url: string }> {
+  if (!personalToken) throw Error('请先配置 GitHub Token。')
+  return request('/user', sessionSignal(signal))
+}
+
+async function graphDirect(login: string, signal: AbortSignal): Promise<Universe> {
+  const first = await directGraphQL({ login, count: 100, cursor: null }, false, false, signal)
+  const value = first?.data?.user
+  if (!value) throw Error('没有找到这个 GitHub 用户或公开仓库。')
   let page = value.repositories.pageInfo
-  while (page.hasNextPage) {
+  while (page?.hasNextPage && page.endCursor) {
     try {
-      const more = await request(
-        '/universe?login=' + login + '&cursor=' + encodeURIComponent(page.endCursor),
-        signal,
-      )
-      const next = more.data.user.repositories
-      if (!next.nodes.length || next.pageInfo.endCursor === page.endCursor) throw Error('无法继续翻页')
+      const more = await directGraphQL({ login, count: 100, cursor: page.endCursor }, false, false, signal)
+      const next = more?.data?.user?.repositories
+      if (!next?.nodes?.length || next.pageInfo?.endCursor === page.endCursor) {
+        throw Error('无法继续翻页')
+      }
       value.repositories.nodes.push(...next.nodes)
       page = next.pageInfo
     } catch (e) {
-      if (signal.aborted || !session || !value.repositories.nodes.length) throw e
+      if (signal.aborted || !personalToken || !value.repositories.nodes.length) throw e
       return { ...graphUser(value), partial: true }
     }
   }
   return graphUser(value)
 }
+
+function restRepo(n: any): Repo {
+  return {
+    name: n.name,
+    url: n.html_url,
+    description: n.description || '',
+    createdAt: n.created_at,
+    homepageUrl: link(n.homepage),
+    isFork: n.fork,
+    isArchived: n.archived,
+    defaultBranch: n.default_branch,
+    languages: n.language ? [lang(n.language, 0)] : [],
+    history: false,
+    events: historyOf(n),
+  }
+}
+
 async function guest(login: string, signal: AbortSignal): Promise<Universe> {
   const u = await request('/users/' + login, signal),
     repos: Repo[] = []
@@ -152,19 +411,7 @@ async function guest(login: string, signal: AbortSignal): Promise<Universe> {
         (n.owner && n.owner.login !== u.login)
       )
         continue
-      repos.push({
-        name: n.name,
-        url: n.html_url,
-        description: n.description || '',
-        createdAt: n.created_at,
-        homepageUrl: link(n.homepage),
-        isFork: n.fork,
-        isArchived: n.archived,
-        defaultBranch: n.default_branch,
-        languages: n.language ? [lang(n.language, 0)] : [],
-        history: false,
-        events: historyOf(n),
-      })
+      repos.push(restRepo(n))
     }
     if (page.length < 100) break
   }
@@ -176,8 +423,78 @@ async function guest(login: string, signal: AbortSignal): Promise<Universe> {
     partial,
   }
 }
+
+export type RouteStop = { login: string; avatarUrl: string; repo: Repo; stars: number }
+export type StarRoute = { language: string; stops: RouteStop[]; partial: boolean; fetched: number }
+
+export async function popularRoute(
+  language: string,
+  cancel: AbortSignal,
+  refresh = false,
+): Promise<StarRoute> {
+  if (language && !Object.hasOwn(marks, language)) throw Error('请选择可用的语言。')
+  const signal = sessionSignal(cancel)
+  // One search for the whole itinerary. Keep it out of the user's universe cache.
+  const key = (loggedIn() ? 'auth/' : 'public-v3/') + 'routes-v1/' + (language || 'all')
+  const now = Date.now()
+  if (!refresh) {
+    const saved = await cache<StarRoute>(key, 0)
+    signal.throwIfAborted()
+    if (saved && now - saved.fetched < 15 * 60_000) return saved
+  }
+  const since = new Date(now - 30 * 86400_000).toISOString().slice(0, 19) + 'Z'
+  const params = new URLSearchParams({
+    q:
+      'created:>=' +
+      since +
+      ' is:public archived:false fork:false stars:>0' +
+      (language ? ' language:' + language : ''),
+    sort: 'stars',
+    order: 'desc',
+    per_page: '30',
+  })
+  const response = await request('/search/repositories?' + params, signal)
+  if (!Array.isArray(response.items)) throw Error('暂时无法读取热门仓库。')
+  const stops: RouteStop[] = []
+  const unique = new Set<string>()
+  for (const item of response.items) {
+    const login = item?.owner?.login
+    if (
+      typeof login !== 'string' ||
+      !validName(login) ||
+      item.private ||
+      item.fork ||
+      item.archived ||
+      (item.visibility && item.visibility !== 'public') ||
+      typeof item.name !== 'string' ||
+      !/^[\w.-]{1,100}$/.test(item.name) ||
+      item.name === '.' ||
+      item.name === '..' ||
+      item.html_url !== 'https://github.com/' + login + '/' + item.name ||
+      !Number.isSafeInteger(item.stargazers_count) ||
+      item.stargazers_count <= 0 ||
+      !Number.isFinite(Date.parse(item.created_at)) ||
+      unique.has(item.html_url)
+    )
+      continue
+    unique.add(item.html_url)
+    const avatar = link(item.owner.avatar_url)
+    const avatarUrl =
+      avatar && new URL(avatar).origin === 'https://avatars.githubusercontent.com' ? avatar : './bird.png'
+    stops.push({ login, avatarUrl, repo: restRepo(item), stars: item.stargazers_count })
+  }
+  stops.sort((a, b) => b.stars - a.stars)
+  const result = { language, stops, partial: !!response.incomplete_results, fetched: now }
+  signal.throwIfAborted()
+  if (!result.partial) await cache(key, 0, result)
+  signal.throwIfAborted()
+  return result
+}
+
 export async function loadUser(login: string, signal: AbortSignal, refresh = false): Promise<Universe> {
   if (!validName(login)) throw Error('请输入正确的 GitHub 用户名。')
+  signal = sessionSignal(signal)
+  signal.throwIfAborted()
   const key = ownerKey(login)
   if (!refresh) {
     const saved = await cache<Universe>(key, 0)
@@ -186,22 +503,26 @@ export async function loadUser(login: string, signal: AbortSignal, refresh = fal
       generations.set(key, saved.fetched)
       return saved
     }
-    if (login.toLowerCase() === 'whitsats' && !session) {
+    if (login.toLowerCase() === 'whitsats' && !loggedIn()) {
       const snap = await fetch('./whitsats.json', { signal }).then((r) => r.json())
+      signal.throwIfAborted()
       generations.set(key, 0)
       return { ...graphUser(snap), avatarUrl: './whitsats-avatar.jpg', snapshot: true }
     }
   }
-  const data = await (session ? graph : guest)(login, signal)
+  const data = await (loggedIn() ? graphDirect : guest)(login, signal)
   signal.throwIfAborted()
   if (!data.repos.length) throw Error('这里还没有可探索的公开仓库。')
   data.fetched = Math.max(data.fetched, (generations.get(key) ?? 0) + 1)
   generations.set(key, data.fetched)
   if (!data.partial) await cache(key, 0, data)
+  signal.throwIfAborted()
   return data
 }
+
 type HistoryPatch = Pick<Repo, 'events' | 'history' | 'parent' | 'isEmpty' | 'commits' | 'defaultBranch'>
 type LanguagePatch = Pick<Repo, 'languages' | 'bytes'>
+
 function detailsFor(login: string, r: Repo) {
   const owner = ownerKey(login)
   const key = owner + '/' + r.name.toLowerCase() + '/'
@@ -231,16 +552,17 @@ function commitNodes(commits: RestCommit[]) {
 }
 
 export async function loadOlderCommits(login: string, repo: Repo, signal: AbortSignal): Promise<Repo> {
+  signal = sessionSignal(signal)
   signal.throwIfAborted()
   const cursor = repo.commits
   if (!cursor?.next || !repo.history || repo.isEmpty) return repo
   const { head, next: page, total } = cursor
   if (!validName(login) || !/^[\w.-]{1,100}$/.test(repo.name) || !/^[0-9a-f]{40}$/i.test(head))
     throw Error('仓库信息已更新，请刷新星图。')
-  const cache = detailsFor(login, repo)
+  const scope = detailsFor(login, repo)
   const key = 'commits/' + head + '/' + page
   type Page = { rows: Entry[]; more: boolean }
-  let result = await cache.get<Page>(key)
+  let result = await scope.get<Page>(key)
   signal.throwIfAborted()
   if (!result) {
     const data: RestCommit[] | null = await request(
@@ -258,7 +580,7 @@ export async function loadOlderCommits(login: string, repo: Repo, signal: AbortS
     if (!data) throw Error('仓库历史已变化，请刷新星图。')
     const rows = historyOf({ defaultBranchRef: { target: { history: { nodes: commitNodes(data) } } } })
     result = { rows, more: data.length === 100 && (total == null || page * 100 < total) }
-    await cache.put(key, result)
+    await scope.put(key, result)
   }
   signal.throwIfAborted()
   // The initial GraphQL history may cover only part of the first REST page.
@@ -348,6 +670,7 @@ export async function loadPlanet(
   detail: boolean,
   signal: AbortSignal,
 ): Promise<Repo> {
+  signal = sessionSignal(signal)
   signal.throwIfAborted()
   if (r.bytes != null && (r.history || !detail)) return r
   const scope = detailsFor(login, r)
@@ -356,6 +679,7 @@ export async function loadPlanet(
   if (r.bytes == null) {
     try {
       let patch = await scope.get<LanguagePatch>('languages')
+      signal.throwIfAborted()
       if (!patch) {
         const stats: Record<string, number> = await request(route + '/languages', signal)
         const languages = Object.entries(stats)
@@ -373,13 +697,16 @@ export async function loadPlanet(
   signal.throwIfAborted()
   if (!detail || base.history) return base
   let patch = await scope.get<HistoryPatch>('history-v3')
+  signal.throwIfAborted()
   if (!patch) {
-    if (session) {
-      const full = await request(
-        '/universe?login=' + login + '&history=1&repo=' + encodeURIComponent(r.name),
-        signal,
-      )
-      const fresh = graphUser(full.data.user).repos[0]
+    if (loggedIn()) {
+      const full = await directGraphQL({ login, repo: r.name }, true, true, signal)
+      const user = full?.data?.user
+      const node = user?.repository
+      const fresh = node
+        ? graphUser({ login: user.login, avatarUrl: user.avatarUrl, repositories: { nodes: [node] } })
+            .repos[0]
+        : undefined
       if (!fresh || fresh.url !== r.url) throw Error('这个仓库的档案暂时不可用。')
       patch = {
         events: fresh.events,
@@ -399,17 +726,56 @@ export async function loadPlanet(
   return { ...base, ...patch }
 }
 
-export async function contributors(login: string, r: Repo) {
-  if (r.isEmpty) return []
+export type Contributor = { login: string; avatarUrl?: string; contributions?: number }
+
+export type CrewPage = { members: Contributor[]; more: boolean }
+
+export async function contributorPage(
+  login: string,
+  r: Repo,
+  page: number,
+  cancel?: AbortSignal,
+): Promise<CrewPage> {
+  if (r.isEmpty) return { members: [], more: false }
+  if (!Number.isSafeInteger(page) || page < 1) throw Error('无效的贡献者页码。')
+  const signal = sessionSignal(cancel)
   const scope = detailsFor(login, r)
-  const saved = await scope.get<string[]>('people')
+  const key = 'crew-v2-' + page
+  const saved = await scope.get<CrewPage>(key)
+  signal.throwIfAborted()
   if (saved) return saved
   const response = await request(
-    '/repos/' + login + '/' + encodeURIComponent(r.name) + '/contributors?per_page=12',
+    '/repos/' + login + '/' + encodeURIComponent(r.name) + '/contributors?per_page=100&page=' + page,
+    signal,
   )
-  const list: string[] = response
-    .filter((c: any) => c.type === 'User' && c.login !== login)
-    .map((c: any) => c.login)
-  await scope.put('people', list)
-  return list
+  const list: Contributor[] = []
+  const seen = new Set([login.toLowerCase()])
+  for (const c of response) {
+    if (c.type !== 'User' || typeof c.login !== 'string' || !validName(c.login)) continue
+    const key = c.login.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const member: Contributor = { login: c.login }
+    const avatar = link(c.avatar_url)
+    if (avatar && new URL(avatar).origin === 'https://avatars.githubusercontent.com') {
+      const url = new URL(avatar)
+      url.searchParams.set('s', '128')
+      member.avatarUrl = url.href
+    }
+    if (Number.isSafeInteger(c.contributions) && c.contributions >= 0)
+      member.contributions = c.contributions
+    list.push(member)
+  }
+  const result = { members: list, more: response.length === 100 }
+  await scope.put(key, result)
+  signal.throwIfAborted()
+  return result
+}
+
+export async function contributorCrew(login: string, r: Repo, cancel?: AbortSignal) {
+  return (await contributorPage(login, r, 1, cancel)).members
+}
+
+export async function contributors(login: string, r: Repo) {
+  return (await contributorCrew(login, r)).map((member) => member.login)
 }

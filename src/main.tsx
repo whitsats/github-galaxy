@@ -1,4 +1,13 @@
-import { useState, useEffect, useRef, useMemo, lazy, Suspense, type PointerEvent } from 'react'
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useMemo,
+  lazy,
+  Suspense,
+  type PointerEvent,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   BookOpen,
@@ -35,30 +44,102 @@ import {
   LogOut,
   SkipForward,
   ArrowUp,
+  Camera,
+  Download,
+  Award,
+  Sparkles,
+  MessageCircle,
+  Sun,
+  Sunset,
+  Moon,
+  KeyRound,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  Images,
+  Trash2,
+  Smile,
 } from 'lucide-react'
-import { FLIGHT_MS, layout, clamp, type Phase } from './layout'
+import { ARRIVE_MS, DEPART_MS, FLIGHT_MS, layout, clamp, type Phase } from './layout'
 import { portrait, miniature, useLiveMiniatures } from './portrait'
-import { percent, marks, planetScale, type Universe, type Repo, type Entry } from './model'
-import { loadUser, loadPlanet, loggedIn, loginError, logout, signIn, userInfo, worker } from './api'
+import { percent, marks, planetScale, seedOf, themeOf, type Universe, type Repo, type Entry } from './model'
+import {
+  SKY_LABELS,
+  buildCritterSpeech,
+  computePassport,
+  renderPlanetPostcard,
+  resolveSkyMood,
+  type CritterSpeech,
+  type SkyMood,
+} from './critterTalk'
+import { CUTE_FACES, drawFace, resolveTravelerAvatar, type FaceId, type FaceOption } from './faces'
+import { BadgeEmblem } from './badges'
+import {
+  loadAlbumPhotos,
+  MAX_PHOTOS,
+  saveAlbumPhoto,
+  deleteAlbumPhoto,
+  type AlbumPhoto,
+  type GalaxyStamp,
+} from './album'
+import { sound } from './sound'
+import {
+  TOKEN_CREATE_URL,
+  FINE_GRAINED_TOKEN_URL,
+  connectPersonalToken,
+  loadUser,
+  loadPlanet,
+  loggedIn,
+  logout,
+  rateLimitInfo,
+  tokenRemembered,
+  userInfo,
+  type RateLimitInfo,
+} from './api'
 import Sky, { OuterOrbit } from './Sky'
-import type { Motion } from './Stage'
+import { prepareGalaxy } from './Nebula'
+import type { Motion, PhotoCam } from './Stage'
+import { entryMs, type RoomKind, type RoomVisit, type Exhibit } from './room'
 import './style.css'
+import { RoomOverlay } from './RoomOverlay'
+import { useRoster } from './useRoster'
+import { destination, nextStation, visitedByOwner, type Journey } from './itinerary'
+import Atlas from './Atlas'
 const Stage = lazy(() => import('./Stage'))
-
-const Atlas = lazy(() => import('./Atlas'))
 const Archive = lazy(() => import('./Archive'))
-type Dialog = 'atlas' | 'search' | 'chart' | 'settings' | 'login' | 'collection' | 'share' | 'help' | null
+const Routes = lazy(() => import('./Routes'))
+type Dialog =
+  | 'atlas'
+  | 'search'
+  | 'chart'
+  | 'settings'
+  | 'login'
+  | 'collection'
+  | 'share'
+  | 'help'
+  | 'routes'
+  | null
+type Destination = {
+  user: string
+  planet?: string | null
+  refresh: boolean
+  direct?: boolean
+}
 const url = new URL(location.href)
+const hasDirectTarget = url.searchParams.has('user') || url.searchParams.has('repo')
 const initial = url.searchParams.get('user') || 'whitsats'
 const initialPlanet = url.searchParams.get('repo')
 const webgl = !!document.createElement('canvas').getContext('webgl2')
-function useStored<T>(key: string, fallback: T) {
+function useStored<T>(key: string, fallback: T | (() => T)) {
   const [value, set] = useState<T>(() => {
     try {
-      return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback
+      const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
+      if (saved != null) return saved
     } catch {
-      return fallback
+      /* Fall back to the in-memory defaults. */
     }
+    return typeof fallback === 'function' ? (fallback as () => T)() : fallback
   })
   useEffect(() => {
     try {
@@ -69,6 +150,37 @@ function useStored<T>(key: string, fallback: T) {
   }, [value])
   return [value, set] as const
 }
+
+function useModalFocus(panel: Dialog | 'postcard') {
+  const ref = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const modal = ref.current
+    if (!panel || !modal) return
+    const trigger = document.activeElement
+    const controls = () =>
+      [...modal.querySelectorAll<HTMLElement>('button, input, select, a[href], [tabindex]')].filter(
+        (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length,
+      )
+    const initial = modal.querySelector<HTMLElement>('[data-initial-focus]') ?? controls()[0]
+    initial?.focus({ preventScroll: true })
+    const cycle = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      // The list can change when filtering repositories or validating a token.
+      const available = controls()
+      const index = available.findIndex((el) => el === document.activeElement)
+      if (index !== -1 && index !== (event.shiftKey ? 0 : available.length - 1)) return
+      event.preventDefault()
+      available.at(event.shiftKey ? -1 : 0)?.focus()
+    }
+    document.addEventListener('keydown', cycle)
+    return () => {
+      document.removeEventListener('keydown', cycle)
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [panel])
+  return ref
+}
+
 function github() {
   return (
     <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden>
@@ -76,6 +188,14 @@ function github() {
     </svg>
   )
 }
+function FacePreview({ id }: { id: FaceOption['id'] }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    if (canvas.current) drawFace(canvas.current, id)
+  }, [id])
+  return <canvas ref={canvas} width={128} height={128} aria-hidden />
+}
+
 function Logo() {
   return (
     <svg aria-hidden viewBox="0 0 62 55" className="logo">
@@ -106,32 +226,24 @@ function Logo() {
     </svg>
   )
 }
-let audio: AudioContext | undefined
 function tick(launch = false) {
-  try {
-    const a = (audio ??= new AudioContext()),
-      o = a.createOscillator(),
-      gain = a.createGain(),
-      now = a.currentTime
-    o.type = 'sine'
-    o.frequency.setValueAtTime(launch ? 130 : 720, now)
-    o.frequency.exponentialRampToValueAtTime(launch ? 870 : 1050, now + (launch ? 0.42 : 0.056))
-    gain.gain.setValueAtTime(0.04, now)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + (launch ? 0.55 : 0.145))
-    o.connect(gain)
-    gain.connect(a.destination)
-    o.start(now)
-    o.stop(now + 0.62)
-  } catch {}
+  if (launch) sound.playLaunch()
+  else sound.playClick()
 }
 function App() {
   useLiveMiniatures()
   const [viewport, resize] = useState([innerWidth, innerHeight])
   const [index, setIndex] = useState(0),
     [zoom, setZoom] = useState(1)
-  const [phase, phaseSet] = useState<Phase>('map'),
+  const [phaseState, setPhaseState] = useState<{ phase: Phase; start: number }>(() => ({
+      phase: hasDirectTarget ? 'map' : 'cover',
+      start: performance.now(),
+    })),
     [dialog, setDialog] = useState<Dialog>(null)
+  const { phase, start: phaseStart } = phaseState
   const [uni, setUni] = useState<Universe>()
+  const [journey, setJourney] = useState<Journey>()
+  const [routeLanguage, setRouteLanguage] = useState('')
   const [message, tell] = useState(''),
     [fail, setFail] = useState(''),
     [loading, setLoading] = useState(false)
@@ -140,7 +252,9 @@ function App() {
     [planetErr, setPlanetErr] = useState('')
   const [riverEvent, setRiverEvent] = useState<Entry>()
   const [greeting, setGreeting] = useState(0)
-  const [ready, setReady] = useState(!webgl)
+  const [showGate, setShowGate] = useState(true)
+  const [welcomeMode, setWelcomeMode] = useState<'intro' | 'steady' | 'return'>('intro')
+  const [ready, setReady] = useState(!webgl || !hasDirectTarget)
   const [visitor, setVisitor] = useState<{ login: string; avatar_url: string }>()
   const [lookup, query] = useState(''),
     [filter, filterBy] = useState(''),
@@ -151,12 +265,91 @@ function App() {
     matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
   const [low, setLow] = useStored('gg-low', false)
-  const [mute, setMute] = useStored('gg-mute', true)
+  const [soundOn, setSoundOn] = useStored('gg-sound-on', true)
+  const mute = !soundOn
   const [seen, saveSeen] = useStored<string[]>('gg-seen', [])
   const [stars, saveStars] = useStored<string[]>('gg-star', [])
   const [recent, setRecent] = useStored<string[]>('gg-recent', [])
   const [species, discover] = useStored<string[]>('gg-species', [])
+  const [face, setFace] = useStored<FaceId>('gg-face', 'cyber')
+  const [facePop, setFacePop] = useState(0)
+  const [baseProx, setBaseProx] = useState<'cabin' | 'rocket' | null>(null)
+  const [indoors, setIndoors] = useState<RoomKind>()
+  const [closeUp, setCloseUp] = useState(false)
+  const [entering, setEntering] = useState<number>()
+  useEffect(() => {
+    if (entering == null) return
+    const id = window.setTimeout(() => setEntering(undefined), entryMs)
+    return () => window.clearTimeout(id)
+  }, [entering])
+  const [nearExhibit, setNearExhibit] = useState<Exhibit>()
+  const [highlighted, highlight] = useState<string>()
+  const [showCrew, setShowCrew] = useState(false)
+  const pickFace = (id: FaceId) => {
+    setFace(id)
+    setFacePop(performance.now())
+  }
+  const [stamps, setStamps] = useStored<GalaxyStamp[]>('gg-stamps', [])
+  // Older passports only have stamps and landed repository URLs. Suggestions aren't visits.
+  const [visitedLogins, setVisitedLogins] = useStored<string[]>('gg-visited-logins', () => {
+    const owners = seen.map((url) => /^https:\/\/github\.com\/([^/]+)\//i.exec(url)?.[1] || '')
+    return [
+      ...new Set([...stamps.map((s) => s.login), ...owners].filter(Boolean).map((s) => s.toLowerCase())),
+    ]
+  })
+  const [trip, setTrip] = useState<string[]>([])
+  const [album, setAlbum] = useState<AlbumPhoto[]>([])
+  const [albumView, setAlbumView] = useState<AlbumPhoto | null>(null)
+  const [cabinTab, setCabinTab] = useState<'badges' | 'stamps' | 'album' | 'species'>('badges')
+  const [coverTarget, setCoverTarget] = useState(() => recent[0] || 'whitsats')
+  const quickLogins = [...new Set([...(visitor ? [visitor.login] : []), ...recent, 'whitsats'])].slice(0, 4)
+  const [departSender, setDepartSender] = useState<{ login: string; avatarUrl: string } | null>(null)
+  const [departDest, setDepartDest] = useState('')
+  const travelerAvatar = useMemo(
+    () => resolveTravelerAvatar(face, visitor?.avatar_url),
+    [face, visitor?.avatar_url],
+  )
   const [fullscreen, setFull] = useState(!!document.fullscreenElement)
+  const [poseMode, setPoseMode] = useState(false)
+  const [atlasClosing, setAtlasClosing] = useState(false)
+  const [atlasOrigin, setAtlasOrigin] = useState<{ x: number; y: number } | undefined>(undefined)
+  const atlasTimer = useRef<number | null>(null)
+  const homeTimer = useRef<number | null>(null)
+  const [skyOverride, setSkyOverride] = useState<SkyMood | 'auto'>('auto')
+  const [postcard, setPostcard] = useState<string | null>(null)
+  const modalRef = useModalFocus(postcard ? 'postcard' : dialog)
+  const [shutterFlash, setShutterFlash] = useState(false)
+  const [photoZoomPct, setPhotoZoomPct] = useState(152)
+  const photoCam = useRef<PhotoCam>({ yaw: 0, pitch: 0.16, zoom: 1.52 })
+  const captureRef = useRef<(() => HTMLCanvasElement | null) | null>(null)
+  const [nearCritter, setNearCritter] = useState<{ id: string; name: string } | null>(null)
+  const [critterSpeech, setCritterSpeech] = useState<CritterSpeech | null>(null)
+  const [critterTrigger, setCritterTrigger] = useState<{ seq: number; id?: string }>({ seq: 0 })
+  const critterTurn = useRef<Record<string, number>>({})
+  const newSpecies = useRef(new Set<string>())
+  const [tokenInput, setTokenInput] = useState('')
+  const [tokenShow, setTokenShow] = useState(false)
+  const [tokenRemember, setTokenRemember] = useState(() => tokenRemembered())
+  const [tokenBusy, setTokenBusy] = useState(false)
+  const [tokenErr, setTokenErr] = useState('')
+  const [quota, setQuota] = useState<RateLimitInfo | null>(() => rateLimitInfo())
+  const authRequest = useRef<AbortController | null>(null)
+  const [failedDestination, setFailedDestination] = useState<Destination>()
+  const [tokenReturn, setTokenReturn] = useState<{ backToSearch: boolean; retry?: Destination }>({
+    backToSearch: false,
+  })
+  const passport = useMemo(
+    () =>
+      computePassport({
+        species,
+        seen,
+        stars,
+        visitedLogins,
+        albumCount: album.length,
+        customFace: !!travelerAvatar,
+      }),
+    [species, seen, stars, visitedLogins, album.length, travelerAvatar],
+  )
   const input = useRef<Motion>({
     yaw: 0,
     pitch: 0,
@@ -176,6 +369,18 @@ function App() {
     repos = uni?.repos || [],
     n = repos.length
   const current = repos[index] as Repo | undefined
+  const crew = useRoster(
+    indoors === 'archive' || (time >= 0 && showCrew),
+    login,
+    current,
+    uni?.fetched ?? 0,
+    loggedIn(),
+  )
+  const activeMood: SkyMood = current
+    ? skyOverride === 'auto'
+      ? resolveSkyMood(current)
+      : skyOverride
+    : 'day'
   const riverTime = riverEvent && current ? current.events.indexOf(riverEvent) : -1
   const repo = current!,
     archived = time >= 0
@@ -185,24 +390,164 @@ function App() {
     n > 1 ? repos[(index + 1) % n] : undefined,
   ]
   const selectedUrl = current?.url
+  const exploring = phase === 'map' || phase === 'flight' || phase === 'walk'
+  const signedIn = loggedIn()
   const marked = stars.includes(selectedUrl || '')
-  const open = (name: Dialog) => {
+  const nextStop = journey ? nextStation(journey.route, journey.index, seen) : -1
+  useEffect(() => {
+    if (phase !== 'arrive' || dialog || !window.requestIdleCallback) return
+    const idle = window.requestIdleCallback(() => prepareGalaxy(w, h, seedOf(login)))
+    return () => window.cancelIdleCallback(idle)
+  }, [phase, dialog, login, w, h])
+
+  useEffect(() => {
+    return () => {
+      if (atlasTimer.current != null) window.clearTimeout(atlasTimer.current)
+      if (homeTimer.current != null) window.clearTimeout(homeTimer.current)
+    }
+  }, [])
+  function dismissAtlas(origin?: { x: number; y: number }) {
+    if (atlasTimer.current != null) window.clearTimeout(atlasTimer.current)
+    if (dialog === 'atlas' && !reduce) {
+      setAtlasOrigin(origin)
+      setAtlasClosing(true)
+      atlasTimer.current = window.setTimeout(() => {
+        setAtlasClosing(false)
+        setAtlasOrigin(undefined)
+        atlasTimer.current = null
+      }, 230)
+    } else {
+      setAtlasClosing(false)
+      setAtlasOrigin(undefined)
+    }
+  }
+  const open = (name: Dialog, origin?: { x: number; y: number }) => {
     input.keys.clear()
-    if (name) tell('')
+    if (dialog === 'login' && name !== 'login') {
+      authRequest.current?.abort()
+      setTokenBusy(false)
+      setTokenInput('')
+      setTokenShow(false)
+    }
+    if (name === 'atlas') {
+      if (atlasTimer.current != null) {
+        window.clearTimeout(atlasTimer.current)
+        atlasTimer.current = null
+      }
+      setAtlasClosing(false)
+      setAtlasOrigin(undefined)
+    } else if (dialog === 'atlas') {
+      dismissAtlas(origin)
+    }
+    if (name) {
+      tell('')
+      if (phase === 'map') setWelcomeMode('steady')
+    }
     setDialog(name)
     setFail('')
+    setTokenErr('')
     query('')
     filterBy('')
     byYear('')
     setOnly(false)
   }
-  const audioOn = () => {
-    setMute(!mute)
-    if (mute) tick()
+  const openTokenPanel = (backToSearch = false, retry?: Destination) => {
+    setTokenReturn({ backToSearch, retry })
+    setTokenInput('')
+    setTokenShow(false)
+    setTokenErr('')
+    setTokenRemember(tokenRemembered())
+    setQuota(rateLimitInfo())
+    open('login')
   }
-  function phaseTo(value: Phase) {
-    phaseSet(value)
-    input.start = performance.now()
+  const submitToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (tokenBusy) return
+    authRequest.current?.abort()
+    const ctrl = new AbortController()
+    authRequest.current = ctrl
+    setTokenBusy(true)
+    setTokenErr('')
+    try {
+      const me = await connectPersonalToken(tokenInput, tokenRemember, ctrl.signal)
+      if (ctrl.signal.aborted) return
+      authRequest.current = null
+      setVisitor({ login: me.login, avatar_url: me.avatar_url })
+      setQuota(me.rateLimit)
+      if (face === 'cyber') setFace('github')
+      setTokenInput('')
+      setTokenShow(false)
+      const { backToSearch, retry } = tokenReturn
+      setTokenReturn({ backToSearch: false })
+      if (retry) {
+        open(null)
+        void travel(retry.user, retry.planet, retry.refresh, { direct: retry.direct })
+      } else if (backToSearch) {
+        open('search')
+      } else {
+        open(null)
+      }
+      tell(
+        tokenRemember && !tokenRemembered()
+          ? '已连接，浏览器未能记住 Token。下次可能需要重新填写。'
+          : `已连接 @${me.login}`,
+      )
+    } catch (err) {
+      if (ctrl.signal.aborted) return
+      setTokenErr(
+        err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
+          ? err.message
+          : '验证 Token 失败，请检查网络或 Token 是否完整。',
+      )
+    } finally {
+      if (!ctrl.signal.aborted) setTokenBusy(false)
+    }
+  }
+  const audioOn = () => {
+    const nextOn = !soundOn
+    setSoundOn(nextOn)
+    sound.setEnabled(nextOn)
+  }
+  useEffect(() => {
+    sound.setEnabled(soundOn)
+  }, [soundOn])
+  useEffect(() => {
+    return () => sound.setEnabled(false)
+  }, [])
+  useEffect(() => {
+    const t = current ? themeOf(current) : 'forest'
+    const scene =
+      dialog === 'atlas' || phase === 'bye' || phase === 'cover' || phase === 'arrive'
+        ? 'atlas'
+        : activeMood === 'night'
+          ? 'night'
+          : phase === 'walk' || phase === 'flight'
+            ? 'walk'
+            : 'map'
+    sound.setContext(t, scene)
+  }, [current?.url, dialog, activeMood, phase])
+  useEffect(() => {
+    void loadAlbumPhotos().then(setAlbum)
+  }, [])
+  function phaseTo(value: Phase, settled = false) {
+    setIndoors(undefined)
+    setEntering(undefined)
+    setShowCrew(false)
+    const now = performance.now()
+    if (value !== 'map') {
+      setShowGate(false)
+    } else if (phase !== 'map') {
+      setWelcomeMode('return')
+    }
+    if (value !== 'walk') {
+      setPoseMode(false)
+      setPostcard(null)
+      setCritterSpeech(null)
+      setNearCritter(null)
+    }
+    setPhaseState({ phase: value, start: settled ? now - ARRIVE_MS - 200 : now })
+    input.start = now
+    input.nearArchive = false
     input.keys.clear()
     input.dx = input.dy = 0
     input.go = undefined
@@ -220,15 +565,24 @@ function App() {
     open('atlas')
   }
   function home() {
+    if (journey) {
+      if (phase === 'flight') phaseTo('walk')
+      else open('routes')
+      return
+    }
+    if (!mute && (phase === 'walk' || phase === 'flight')) sound.playDepart()
     phaseTo('map')
     setTime(-1)
     open(null)
     reset()
   }
-  function choose(i: number) {
+  function choose(i: number, origin?: { x: number; y: number }) {
     if (!n) return
     setIndex((i + n) % n)
-    home()
+    phaseTo('map')
+    setTime(-1)
+    open(null, origin)
+    reset()
   }
   function launch() {
     if (!current) return
@@ -238,7 +592,11 @@ function App() {
     if (!mute) tick(true)
   }
   function visit() {
+    openArchive(false)
+  }
+  function openArchive(crew: boolean) {
     if (!current) return
+    setShowCrew(crew)
     open(null)
     input.keys.clear()
     setTime(riverTime >= 0 ? riverTime : current.events.length - 1)
@@ -248,14 +606,170 @@ function App() {
     saveStars(marked ? stars.filter((s) => s !== selectedUrl) : [...stars, selectedUrl])
     tell(marked ? '已取消收藏' : '已收藏到星图')
   }
+  function returnToBase() {
+    action.current?.abort()
+    setJourney(undefined)
+    if (homeTimer.current != null) {
+      window.clearTimeout(homeTimer.current)
+      homeTimer.current = null
+    }
+    setLoading(false)
+    setTime(-1)
+    setDialog(null)
+    setAlbumView(null)
+    setFail('')
+    setCoverTarget(uni?.login || recent[0] || 'whitsats')
+    const finishHome = () => {
+      homeTimer.current = null
+      setDepartSender(null)
+      setDepartDest('')
+      phaseTo('cover')
+      reset()
+      try {
+        history.replaceState(null, '', location.pathname)
+      } catch {
+        /* Ignore history API errors in sandboxed iframes. */
+      }
+    }
+    // Play the full Host send-off + rocket vertical liftoff flight when departing a Host Star Port!
+    if (!reduce && webgl && uni && (phase === 'bye' || phase === 'arrive')) {
+      setDepartSender({ login: uni.login, avatarUrl: uni.avatarUrl })
+      setDepartDest('__home__')
+      phaseTo('depart')
+      if (!mute) sound.playLaunch()
+      homeTimer.current = window.setTimeout(finishHome, DEPART_MS)
+      return
+    }
+    finishHome()
+  }
+  function openCabin(tab: 'badges' | 'stamps' | 'album' | 'species' = 'badges') {
+    setCabinTab(tab)
+    setAlbumView(null)
+    open('collection')
+  }
+  function changeRoom(kind?: RoomKind) {
+    input.roomYaw = input.roomPitch = 0
+    setCloseUp(false)
+    setEntering(kind && !reduce && !dialog && !archived ? performance.now() : undefined)
+    open(null)
+    setTime(-1)
+    setCritterSpeech(null)
+    setNearExhibit(undefined)
+    highlight(undefined)
+    setIndoors(kind)
+    input.dx = input.dy = 0
+    input.go = undefined
+    drag.current.id = -1
+  }
+  function exhibit(id: Exhibit) {
+    if (id === 'timeline' || id === 'crew') openArchive(id === 'crew')
+    else openCabin(id)
+  }
+  const room: RoomVisit | undefined = indoors
+    ? {
+        kind: indoors,
+        closeUp: indoors === 'archive' && closeUp && crew.members.length > 0,
+        members: indoors === 'archive' ? crew.members : [],
+        onTravel: (user) => {
+          if (!loading) void travel(user)
+        },
+        onExhibit: exhibit,
+        onNear: setNearExhibit,
+        highlighted,
+        entering,
+        blocked: !!dialog || archived || loading || entering != null,
+      }
+    : undefined
   function close() {
+    if (albumView) {
+      setAlbumView(null)
+      return
+    }
+    if (postcard) {
+      setPostcard(null)
+      return
+    }
+    if (poseMode) {
+      setPoseMode(false)
+      return
+    }
     if (dialog) {
-      if (!uni) return
+      if (!uni && phase !== 'cover') return
       action.current?.abort()
       setLoading(false)
       open(null)
     } else if (archived) setTime(-1)
-    else if (phase !== 'map') home()
+    else if (room) changeRoom()
+    else if (phase === 'walk' || phase === 'flight') home()
+  }
+  function handleCritterHello(resident: { id: string; name: string; langIndex: number }) {
+    if (!current) return
+    const isNew = newSpecies.current.delete(resident.name)
+    const turn = critterTurn.current[resident.id] ?? 0
+    critterTurn.current[resident.id] = turn + 1
+    setCritterSpeech(buildCritterSpeech(current, resident.name, resident.id, turn, isNew))
+    if (!mute) sound.playCritter(resident.langIndex)
+  }
+  function openPhotoMode() {
+    input.keys.clear()
+    setCritterSpeech(null)
+    photoCam.current = { yaw: 0, pitch: 0.16, zoom: 1.52 }
+    setPhotoZoomPct(152)
+    setPoseMode(true)
+  }
+  function zoomPhoto(delta: number) {
+    const next = clamp(photoCam.current.zoom + delta, 0.85, 2.25)
+    photoCam.current.zoom = next
+    setPhotoZoomPct(Math.round(next * 100))
+  }
+  function resetPhotoCam() {
+    photoCam.current = { yaw: 0, pitch: 0.16, zoom: 1.52 }
+    setPhotoZoomPct(152)
+  }
+  function takePostcard() {
+    if (!current) return
+    if (!mute) sound.playShutter()
+    if (!reduce) {
+      setShutterFlash(true)
+      window.setTimeout(() => setShutterFlash(false), 260)
+    }
+    const src = captureRef.current?.() ?? null
+    const postcardUrl = renderPlanetPostcard({
+      sourceCanvas: src,
+      repo: current,
+      login,
+      theme: themeOf(current),
+      mood: activeMood,
+    })
+    setPostcard(postcardUrl)
+    const photo: AlbumPhoto = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      owner: login,
+      repoName: current.name,
+      theme: themeOf(current),
+      mood: activeMood,
+      createdAt: Date.now(),
+      dataUrl: postcardUrl,
+    }
+    setAlbum((prev) => [photo, ...prev].slice(0, MAX_PHOTOS))
+    void saveAlbumPhoto(photo).then((saved) =>
+      tell(saved ? '明信片已收入基地相册' : '相册暂时无法保存，刷新前请下载 PNG 留存。'),
+    )
+  }
+  function downloadPostcard(dataUrl = postcard, name = current?.name || 'planet') {
+    if (!dataUrl) return
+    const a = document.createElement('a')
+    a.href = dataUrl
+    a.download = `${name}-postcard.png`
+    a.click()
+    tell('明信片已保存')
+  }
+  function removeAlbumItem(id: string) {
+    setAlbum((prev) => prev.filter((p) => p.id !== id))
+    if (albumView?.id === id) setAlbumView(null)
+    void deleteAlbumPhoto(id).then((deleted) =>
+      tell(deleted ? '已从相册移除' : '仅从本页移除，浏览器无法更新相册。'),
+    )
   }
   function recenter(u: Universe, i: number) {
     const here = new URL(location.href)
@@ -265,14 +779,46 @@ function App() {
     if (u.repos[i]) here.searchParams.set('repo', u.repos[i].name)
     return here.href
   }
-  async function travel(user: string, planet?: string | null, refresh = false) {
+  function flyToStop(next: Journey) {
+    if (loading) return
+    const { login, repo } = next.route.stops[next.index]
+    void travel(login, repo.name, false, { journey: next })
+  }
+  async function travel(
+    user: string,
+    planet?: string | null,
+    refresh = false,
+    opts?: { direct?: boolean; fromHost?: { login: string; avatarUrl: string } | null; journey?: Journey },
+  ) {
+    const clean = user.trim().replace(/^@/, '')
+    const originPhase = phase
+    const useDepartAnim = !opts?.direct && !refresh && !reduce && webgl
     const ctrl = new AbortController()
     action.current?.abort()
     action.current = ctrl
     setLoading(true)
     setFail('')
+    setFailedDestination(undefined)
+    setDepartDest(clean)
+    setDepartSender(
+      opts?.fromHost !== undefined
+        ? opts.fromHost
+        : originPhase !== 'cover' && uni
+          ? { login: uni.login, avatarUrl: uni.avatarUrl }
+          : null,
+    )
+    if (useDepartAnim) {
+      setDialog(null)
+      setTime(-1)
+      phaseTo('depart')
+      if (!mute) sound.playLaunch()
+    }
     try {
-      const result = await loadUser(user.trim().replace(/^@/, ''), ctrl.signal, refresh)
+      const fetchTask = opts?.journey ? destination(opts.journey) : loadUser(clean, ctrl.signal, refresh)
+      const waitTask = useDepartAnim
+        ? new Promise<void>((resolve) => window.setTimeout(resolve, DEPART_MS))
+        : Promise.resolve()
+      const [result] = await Promise.all([fetchTask, waitTask])
       if (!result.repos.length) throw Error('这个用户还没有公开仓库。')
       if (ctrl.signal.aborted) return
       const next = Math.max(
@@ -280,10 +826,53 @@ function App() {
         result.repos.findIndex((r) => r.name === planet),
       )
       setUni(result)
+      setJourney(opts?.journey)
       setIndex(next)
-      home()
+      const owner = result.login.toLowerCase()
+      setVisitedLogins((prev) => (prev.includes(owner) ? prev : [...prev, owner]))
+      if (!refresh || owner !== uni?.login.toLowerCase()) setTrip([])
       setRecent((prev) => [result.login, ...prev.filter((it) => it !== result.login)].slice(0, 6))
-      if (!refresh) setGreeting((v) => v + 1)
+      setStamps((prev) => {
+        const prior = prev.find((s) => s.login.toLowerCase() === owner)
+        const visitedCount = opts?.journey
+          ? visitedByOwner(seen, owner)
+          : result.repos.filter((r) => seen.includes(r.url)).length
+        const nextStamp: GalaxyStamp = {
+          login: result.login,
+          avatarUrl: result.avatarUrl,
+          totalRepos: opts?.journey ? prior?.totalRepos : result.repos.length,
+          visitedRepos: visitedCount,
+          lastVisitAt: Date.now(),
+          theme: themeOf(result.repos[0]),
+        }
+        return [
+          nextStamp,
+          ...prev.filter((s) => s.login.toLowerCase() !== result.login.toLowerCase()),
+        ].slice(0, 24)
+      })
+      setDepartSender(null)
+      if (opts?.journey) {
+        reset()
+        open(null)
+        setTime(-1)
+        phaseTo(reduce || !webgl ? 'walk' : 'flight')
+      } else if (!planet && !refresh && !opts?.direct) {
+        // Land at the Host's Star Port first so the host welcomes you & the bird, then open 3D Star Chart directly!
+        setTime(-1)
+        open(null)
+        reset()
+        phaseTo('arrive')
+      } else {
+        phaseTo('map')
+        setTime(-1)
+        open(null)
+        reset()
+        if (!refresh) {
+          setGreeting((v) => v + 1)
+          setShowGate(true)
+          setWelcomeMode('intro')
+        }
+      }
       if (result.partial) tell('只加载了部分公开仓库，请稍后刷新')
       else if (refresh) tell('星图已更新')
       else if (planet && next === 0 && result.repos[0].name !== planet) tell('未找到指定仓库，已回到星图')
@@ -294,26 +883,71 @@ function App() {
           ? e.message
           : '连接 GitHub 失败，请检查网络后重试。'
       setFail(msg)
-      setDialog('search')
+      setFailedDestination({ user: clean, planet, refresh, direct: opts?.direct })
+      setDepartSender(null)
+      if (journey && originPhase !== 'cover') {
+        setTime(-1)
+        phaseTo('walk')
+        if (opts?.direct) {
+          setDialog('routes')
+          tell(msg)
+        } else {
+          query(clean)
+          setDialog('search')
+        }
+      } else if (originPhase === 'cover' || !uni) {
+        setCoverTarget(clean)
+        setReady(true)
+        phaseTo('cover')
+      } else {
+        query(clean)
+        setTime(-1)
+        phaseTo('map')
+        setDialog('search')
+      }
     } finally {
+      setQuota(rateLimitInfo())
       if (!loggedIn()) setVisitor(undefined)
       if (!ctrl.signal.aborted) setLoading(false)
     }
   }
+  async function restoreVisitor() {
+    authRequest.current?.abort()
+    const ctrl = new AbortController()
+    authRequest.current = ctrl
+    setTokenBusy(true)
+    try {
+      const me = await userInfo(ctrl.signal)
+      if (ctrl.signal.aborted) return
+      setVisitor(me)
+    } catch (error) {
+      if (ctrl.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+      // Only the API can distinguish an expired credential from an unavailable network.
+      tell(
+        loggedIn()
+          ? '暂时无法验证 GitHub 账号，已保留连接，可在旅行设置中重试。'
+          : 'GitHub 授权已失效，已切换到游客模式。',
+      )
+    } finally {
+      if (!ctrl.signal.aborted) {
+        authRequest.current = null
+        setQuota(rateLimitInfo())
+        setTokenBusy(false)
+      }
+    }
+  }
+  function disconnect() {
+    authRequest.current?.abort()
+    logout()
+    setVisitor(undefined)
+    if (face === 'github') setFace('cyber')
+    setQuota(null)
+    tell('已断开 GitHub 连接，已切回游客模式')
+    open(null)
+  }
   useEffect(() => {
-    if (loginError) tell('GitHub 登录未完成，可以继续以游客身份探索。')
-    if (loggedIn() && worker) {
-      userInfo()
-        .then((me) => {
-          setVisitor(me)
-          travel(url.searchParams.get('user') || me.login, initialPlanet)
-        })
-        .catch(() => {
-          logout()
-          tell('登录未完成，已进入游客模式')
-          travel(initial, initialPlanet)
-        })
-    } else travel(initial, initialPlanet)
+    const restore = loggedIn() ? restoreVisitor() : Promise.resolve()
+    if (hasDirectTarget) void restore.then(() => travel(initial, initialPlanet, false, { direct: true }))
     const size = () => resize([innerWidth, innerHeight]),
       full = () => setFull(!!document.fullscreenElement),
       blur = () => input.keys.clear()
@@ -321,16 +955,19 @@ function App() {
     document.addEventListener('fullscreenchange', full)
     addEventListener('blur', blur)
     return () => {
+      authRequest.current?.abort()
       removeEventListener('resize', size)
       document.removeEventListener('fullscreenchange', full)
       removeEventListener('blur', blur)
     }
   }, [])
   useEffect(() => {
-    if (uni && current && ready) history.replaceState(null, '', recenter(uni, index))
-  }, [selectedUrl, ready])
+    if (uni && current && ready && phase !== 'cover' && phase !== 'depart') {
+      history.replaceState(null, '', recenter(uni, index))
+    }
+  }, [selectedUrl, ready, phase])
   useEffect(() => {
-    if (!current) return
+    if (!current || !exploring) return
     const ctrl = new AbortController(),
       detail = archived
     setPlanetErr('')
@@ -349,6 +986,7 @@ function App() {
             if (!ctrl.signal.aborted) setPlanetErr('部分数据暂时无法获取')
           })
           .finally(() => {
+            setQuota(rateLimitInfo())
             if (!ctrl.signal.aborted) setWaiting(false)
           })
       },
@@ -358,18 +996,33 @@ function App() {
       clearTimeout(timer)
       ctrl.abort()
     }
-  }, [selectedUrl, archived, uni?.fetched])
+  }, [selectedUrl, archived, uni?.fetched, exploring, signedIn])
   useEffect(() => {
     if (phase === 'flight') {
-      const remaining = Math.max(0, input.start + FLIGHT_MS - performance.now())
+      const remaining = Math.max(0, phaseStart + FLIGHT_MS - performance.now())
       const id = setTimeout(() => phaseTo('walk'), reduce ? 0 : remaining)
       return () => clearTimeout(id)
     }
-  }, [phase, input, reduce])
+  }, [phase, phaseStart, reduce])
   useEffect(() => {
     if (current && phase === 'walk') {
-      saveSeen((prev) => [...new Set([...prev, current.url])])
-      discover((prev) => [...new Set([...prev, ...current.languages.map((l) => l.name)])])
+      setTrip((prev) => (prev.includes(current.url) ? prev : [...prev, current.url]))
+      saveSeen((prev) => (prev.includes(current.url) ? prev : [...prev, current.url]))
+      if (uni) {
+        const visited = new Set(seen).add(current.url)
+        const visitedRepos = journey
+          ? visitedByOwner(visited, uni.login)
+          : uni.repos.filter((r) => visited.has(r.url)).length
+        const lastVisitAt = Date.now()
+        setStamps((old) =>
+          old.map((s) => (s.login === uni.login ? { ...s, visitedRepos, lastVisitAt } : s)),
+        )
+      }
+      const fresh = current.languages.map((l) => l.name).filter((name) => !species.includes(name))
+      for (const name of fresh) newSpecies.current.add(name)
+      if (fresh.length) discover((prev) => [...new Set([...prev, ...fresh])])
+    } else {
+      newSpecies.current.clear()
     }
   }, [phase, selectedUrl, current?.languages])
   useEffect(() => {
@@ -379,20 +1032,70 @@ function App() {
     }
   }, [message])
   useEffect(() => {
+    if (!critterSpeech) return
+    const id = setTimeout(() => setCritterSpeech(null), 5800)
+    return () => clearTimeout(id)
+  }, [critterSpeech])
+  useEffect(() => {
+    setCritterSpeech(null)
+    setNearCritter(null)
+    setPoseMode(false)
+    setPostcard(null)
+    setSkyOverride('auto')
+  }, [selectedUrl])
+  useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         close()
         return
       }
-      if (dialog || archived || e.target instanceof HTMLInputElement) return
+      if (
+        dialog ||
+        archived ||
+        poseMode ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return
+      if (e.key === ' ' && e.target instanceof HTMLButtonElement && !input.keys.size) return
       const k = e.key.toLowerCase()
+      if (room) {
+        if (room.blocked) return
+        if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'a', 's', 'w', 'd'].includes(k)) {
+          e.preventDefault()
+          input.keys.add(k)
+        }
+        if (k === 'e' && nearExhibit && !e.repeat) exhibit(nearExhibit)
+        return
+      }
+      if (phase === 'cover') {
+        if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'a', 's', 'w', 'd', ' '].includes(k)) {
+          e.preventDefault()
+          input.keys.add(k)
+          if (k === ' ' && !e.repeat) {
+            input.jump = performance.now()
+            if (!mute) sound.playJump()
+          }
+        }
+        if (k === 'e' && !e.repeat) {
+          if (baseProx === 'cabin') changeRoom('cabin')
+          else if (baseProx === 'rocket' && coverTarget.trim() && !loading) travel(coverTarget)
+        }
+        return
+      }
       if (phase === 'walk') {
         if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'a', 's', 'w', 'd', ' '].includes(k)) {
           e.preventDefault()
           input.keys.add(k)
           if (k === ' ' && !e.repeat) input.jump = performance.now()
         }
-        if (k === 'e') visit()
+        if (k === 'e' && !e.repeat) {
+          if (webgl && input.nearArchive && !repo.isEmpty) changeRoom('archive')
+          else visit()
+        }
+        if (k === 'f' && !e.repeat) {
+          setCritterTrigger((t) => ({ seq: t.seq + 1, id: nearCritter?.id }))
+        }
         return
       }
       if (phase !== 'map') return
@@ -414,8 +1117,18 @@ function App() {
   })
   const drag = useRef({ id: -1, x: 0, y: 0, dist: 0, init: 0, space: false })
   function handleDown(e: PointerEvent<HTMLElement>) {
-    if (!e.isPrimary || dialog || archived || phase === 'flight') return
-    if ((e.target as Element).closest('button:not(.hit),input,a')) return
+    if (
+      !e.isPrimary ||
+      dialog ||
+      archived ||
+      phase === 'flight' ||
+      (phase === 'cover' && !room) ||
+      phase === 'depart' ||
+      phase === 'arrive' ||
+      phase === 'bye'
+    )
+      return
+    if (postcard || (e.target as Element).closest('button:not(.hit),input,select,a,.critter-bubble')) return
     drag.current = {
       id: e.pointerId,
       x: e.clientX,
@@ -434,7 +1147,14 @@ function App() {
     d.x = e.clientX
     d.y = e.clientY
     d.dist += Math.abs(x) + Math.abs(y)
-    if (phase === 'walk') {
+    if (room) {
+      input.roomYaw = clamp((input.roomYaw ?? 0) - x * 0.006, -0.98, 0.34)
+      input.roomPitch = clamp((input.roomPitch ?? 0) + y * 0.004, -0.17, 0.28)
+    } else if (phase === 'walk' && poseMode && !postcard) {
+      // Orbit around astronauts (360° yaw) + above-ground pitch tilt (clamped [-0.34, +0.36])
+      photoCam.current.yaw += x * 0.0085
+      photoCam.current.pitch = clamp(photoCam.current.pitch + y * 0.0052, -0.34, 0.36)
+    } else if (phase === 'walk') {
       input.dx += x
       input.dy += y
     } else if (phase === 'map' && !d.space) {
@@ -450,8 +1170,8 @@ function App() {
   }
   const adjust = (d: number) => {
     if (zoom <= 0.75 && d < 0) {
-      setZoom(1)
       chart()
+      window.setTimeout(() => setZoom(1), reduce ? 0 : 340)
     } else setZoom((z) => clamp(z + d, 0.72, 1.22))
   }
   const btn = (label: string, icon: React.ReactNode, onClick: () => void, cls = '') => (
@@ -473,12 +1193,13 @@ function App() {
         .includes(filter.toLowerCase()),
   )
   const titles = {
+    routes: '热门航线',
     atlas: '时间星图',
     search: '探索其他宇宙',
     chart: '仓库星图',
     settings: '旅行设置',
-    login: 'GitHub 登录',
-    collection: '语言图鉴',
+    login: 'GitHub Token 授权',
+    collection: '基地收集小屋',
     share: '分享这颗星球',
     help: '旅行手册',
   }
@@ -490,8 +1211,22 @@ function App() {
         (forming ? 'forming ' : '') +
         (reduce ? 'reduced ' : '') +
         phase +
+        (room && !archived ? (entering != null ? ' opening-room' : ' indoors') : '') +
         (archived ? ' archived' : '') +
-        (ready ? ' ready' : '')
+        (!dialog && !archived && !poseMode && (phase === 'cover' || phase === 'walk')
+          ? ' interactive'
+          : '') +
+        (ready ? ' ready' : '') +
+        (activeMood !== 'day' ? ' mood-' + activeMood : '')
+      }
+      style={
+        entering == null
+          ? undefined
+          : ({
+              '--door-x': (input.entryX ?? w / 2) + 'px',
+              '--door-y': (input.entryY ?? h / 2) + 'px',
+              '--entry-time': entryMs + 'ms',
+            } as React.CSSProperties)
       }
       onPointerDown={handleDown}
       onPointerMove={handleMove}
@@ -499,54 +1234,293 @@ function App() {
       onPointerCancel={() => (drag.current.id = -1)}
       onWheel={(e) => {
         if (speech && !dialog) adjust(e.deltaY < 0 ? 0.06 : -0.06)
+        else if (phase === 'walk' && poseMode && !postcard) {
+          zoomPhoto(e.deltaY < 0 ? 0.14 : -0.14)
+        }
       }}
       onClickCapture={(e) => {
-        if (!mute && (e.target as Element).closest('button')) tick()
+        if (mute) return
+        const btnEl = (e.target as Element).closest('button')
+        if (!btnEl) return
+        if (btnEl.matches('.launch, .back, .sound, .end, .dock-end, .cover-go')) return
+        tick()
       }}
     >
       <Sky ui={stage} show={speech && n > 1 && dialog !== 'atlas'} />
       {speech && uni && zoom < 1 && n > 3 && !mobile && w >= 900 && h >= 620 && (
         <OuterOrbit universe={uni} choose={choose} index={index} zoom={zoom} />
       )}
-      {uni && webgl && (
+      {webgl && (uni || phase === 'cover' || phase === 'depart') && (
         <Suspense fallback={null}>
           <Stage
             ui={stage}
-            snapshot={uni.snapshot}
+            snapshot={uni?.snapshot}
             greeting={ready ? greeting : 0}
-            paused={dialog === 'atlas'}
-            repos={slots}
+            paused={dialog === 'atlas' || dialog === 'routes'}
+            repos={
+              uni && (phase === 'map' || phase === 'flight' || phase === 'walk')
+                ? slots
+                : [undefined, undefined, undefined]
+            }
             phase={phase}
-            avatar={uni.avatarUrl}
-            visitor={visitor?.avatar_url}
+            phaseStart={phaseStart}
+            avatar={uni?.avatarUrl || './whitsats-avatar.jpg'}
+            visitor={travelerAvatar}
+            sender={phase === 'depart' ? departSender : null}
+            facePop={facePop}
+            room={room}
+            onOpenCabin={() => changeRoom('cabin')}
+            onOpenArchive={() => changeRoom('archive')}
+            onBaseBirdTap={() => {
+              if (!mute) sound.playCritter(1)
+              tell('W 帽小鸟：准备好了吗？输入 GitHub 用户名就能一起点火起飞！')
+            }}
+            onBaseProximity={setBaseProx}
             input={input}
             reduce={reduce}
             low={low}
+            skyMood={activeMood}
             time={time}
             riverTime={riverTime}
+            poseMode={poseMode}
+            photoCam={photoCam}
+            captureRef={captureRef}
+            critterTrigger={critterTrigger}
+            activeCritterId={critterSpeech?.id ?? null}
+            onCritterHello={handleCritterHello}
+            onCritterFar={() => setCritterSpeech(null)}
+            onNearCritter={setNearCritter}
             onReady={() => setReady(true)}
           />
         </Suspense>
       )}
-      {(!uni || !ready) && !dialog && (
+      {room && entering == null && !dialog && !archived && (
+        <RoomOverlay
+          room={room}
+          near={nearExhibit}
+          crew={crew}
+          w={w}
+          toggleView={() => setCloseUp(!closeUp)}
+          highlight={highlight}
+          exit={() => changeRoom()}
+        />
+      )}
+      {phase === 'cover' && !room && (
+        <>
+          <header>
+            <div className="header-group">
+              <div className="brand cover-brand">
+                <Logo />
+                <span>CodeOrbit</span>
+              </div>
+            </div>
+            <nav>
+              <button
+                type="button"
+                className="pill glass cabin-entry"
+                aria-label="收集小屋"
+                onClick={() => openCabin('badges')}
+              >
+                <House size={17} />
+                <span>收集小屋</span>
+                <span className="cabin-count">{passport.unlockedCount + stamps.length + album.length}</span>
+              </button>
+              {btn(mute ? '开启声音' : '关闭声音', mute ? <VolumeX /> : <Volume2 />, audioOn, 'sound')}
+              {btn('旅行设置', <Settings2 />, () => open('settings'))}
+            </nav>
+          </header>
+          <section className="cover-hero" aria-label="星港基地启航台">
+            <h1>
+              <Sparkles aria-hidden />
+              星码漫游
+              <Sparkles aria-hidden />
+            </h1>
+            <p className="cover-sub">输入 GitHub 用户名，和小鸟一起探索代码星球</p>
+            <form
+              className="cover-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (coverTarget.trim() && !loading) travel(coverTarget)
+              }}
+            >
+              <label className="input cover-input">
+                {github()}
+                <input
+                  aria-label="目的地 GitHub 用户名"
+                  placeholder="输入 GitHub 用户名（如 whitsats）"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="go"
+                  onFocus={(e) => e.target.select()}
+                  value={coverTarget}
+                  onChange={(e) => {
+                    setCoverTarget(e.target.value)
+                    if (fail) setFail('')
+                  }}
+                  maxLength={48}
+                />
+              </label>
+              <button type="submit" className="gold cover-go" disabled={loading || !coverTarget.trim()}>
+                <Rocket size={18} />
+                {loading ? '正在启航…' : '启航出发'}
+              </button>
+            </form>
+            {fail && (
+              <div className="cover-err" role="alert">
+                <p className="error">{fail}</p>
+                {!loggedIn() && /限制了访问|限流/.test(fail) && (
+                  <button
+                    type="button"
+                    className="token-rescue"
+                    onClick={() => openTokenPanel(false, failedDestination)}
+                  >
+                    <KeyRound size={15} />
+                    连接 GitHub Token 后重试
+                    <ChevronRight size={15} />
+                  </button>
+                )}
+              </div>
+            )}
+            {!fail && (
+              <div className="cover-quick">
+                <button
+                  type="button"
+                  className="cover-chip route-entry"
+                  disabled={loading}
+                  onClick={() => open('routes')}
+                >
+                  <Compass size={15} />
+                  热门航线
+                </button>
+                <span className="cover-quick-label">快捷星系</span>
+                {quickLogins.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className={
+                      'cover-chip' +
+                      (coverTarget.trim().toLowerCase() === name.toLowerCase() ? ' active' : '')
+                    }
+                    disabled={loading}
+                    onClick={() => {
+                      setCoverTarget(name)
+                      travel(name)
+                    }}
+                  >
+                    <Globe2 size={13} />
+                    <span title={name}>{name === visitor?.login ? `@${name}（我的）` : name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {!webgl && (
+              <div className="cover-flat-crew">
+                <img src="./bird.png" alt="W 帽小鸟" />
+              </div>
+            )}
+          </section>
+          {webgl && (
+            <button
+              id="cabinPin"
+              type="button"
+              className={'cabin-pin' + (baseProx === 'cabin' ? ' near' : '')}
+              style={{ display: 'none' }}
+              onClick={() => changeRoom('cabin')}
+            >
+              <House size={14} />
+              <span>{baseProx === 'cabin' ? '按 E 进入收集小屋' : '收集小屋'}</span>
+              <small>{passport.unlockedCount + stamps.length + album.length}</small>
+            </button>
+          )}
+          <div className="cover-bottom-stack">
+            {webgl && (
+              <div className="base-walk-hint">
+                {baseProx === 'rocket' ? (
+                  '已走到登船桥 · 按 E 立即启航出发'
+                ) : mobile ? (
+                  '点平台走动 · 点小屋进门 · 点小鸟互动'
+                ) : (
+                  <>
+                    <kbd>WASD</kbd> 或点击平台移动　<kbd>空格</kbd> 跳跃　<kbd>E</kbd> 互动
+                  </>
+                )}
+              </div>
+            )}
+            <div className="cover-bottom-bar" role="group" aria-label="选择宇航员小脸">
+              <span className="cover-quick-label">
+                <Smile size={14} />
+                我的小脸
+              </span>
+              <div className="face-strip">
+                {CUTE_FACES.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={'face-dot' + (face === f.id ? ' active' : '')}
+                    title={f.label}
+                    aria-label={'选择小脸：' + f.label}
+                    aria-pressed={face === f.id}
+                    onClick={() => pickFace(f.id)}
+                  >
+                    <FacePreview id={f.id} />
+                  </button>
+                ))}
+                {visitor && (
+                  <button
+                    type="button"
+                    className={'face-dot' + (face === 'github' ? ' active' : '')}
+                    title={'我的 GitHub 头像 (@' + visitor.login + ')'}
+                    aria-label="使用我的 GitHub 头像"
+                    aria-pressed={face === 'github'}
+                    onClick={() => pickFace('github')}
+                  >
+                    <img src={visitor.avatar_url} alt={visitor.login} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+      {phase === 'depart' && (
+        <div className="depart-banner" role="status">
+          <Rocket size={18} />
+          <span>
+            {departDest === '__home__'
+              ? `${departSender ? `@${departSender.login} 正在挥手送别，` : ''}你和小鸟正乘火箭返回星港基地…`
+              : departSender
+                ? `@${departSender.login} 正在挥手送别，你和小鸟飞往 @${departDest} 的星系…`
+                : `你和小鸟已点火启航，正飞向 @${departDest} 的星系…`}
+          </span>
+        </div>
+      )}
+      {phase !== 'cover' && phase !== 'depart' && (!uni || !ready) && !dialog && (
         <div className="loader">
           <img src="./bird.png" />
           <strong>正在寻找 {login} 的星系…</strong>
         </div>
       )}
-      {current && (
+      {current && phase !== 'cover' && phase !== 'depart' && (
         <>
-          {!archived && phase !== 'flight' && (
+          {!room && !archived && phase !== 'flight' && !poseMode && (
             <header>
               <div className="header-group">
-                <button className="brand" aria-label="回到星图首页" onClick={() => choose(0)}>
+                <button
+                  className="brand"
+                  aria-label={
+                    journey || phase === 'arrive' || phase === 'bye' ? '回到基地' : '回到星图首页'
+                  }
+                  onClick={() =>
+                    journey || phase === 'arrive' || phase === 'bye' ? returnToBase() : choose(0)
+                  }
+                >
                   <Logo />
-                  <span>小小代码宇宙</span>
+                  <span>星码漫游</span>
                 </button>
                 <button
                   className="owner glass"
                   onClick={() => open('search')}
-                  title="输入任意 GitHub 用户名"
+                  title="查看或切换 GitHub 宇宙"
                   aria-label="切换 GitHub 宇宙"
                 >
                   <img
@@ -566,9 +1540,30 @@ function App() {
               </nav>
             </header>
           )}
+          {phase === 'arrive' && dialog !== 'atlas' && (
+            <div className="arrive-hero">
+              {!webgl && <img className="returnbird" src="./bird.png" alt="" />}
+              <h1>欢迎来到 {login} 的星系！</h1>
+              <p>
+                共 {repos.filter((o) => !o.isFork).length} 颗代码星球
+                {repos.some((o) => o.isFork) ? `、${repos.filter((o) => o.isFork).length} 颗卫星` : ''}
+                ，选一颗开始探索吧。
+              </p>
+              <div className="arrive-actions">
+                <button type="button" className="gold" onClick={() => open('atlas')}>
+                  <Orbit size={19} />
+                  展开 3D 星图
+                </button>
+                <button type="button" className="pill glass" onClick={returnToBase}>
+                  <House size={18} />
+                  返回我的基地
+                </button>
+              </div>
+            </div>
+          )}
           {speech && (
             <>
-              {!reduce && (
+              {!reduce && showGate && (
                 <div
                   className="intro-gate"
                   key={greeting}
@@ -646,40 +1641,22 @@ function App() {
                   {btn('重置视角', <LocateFixed />, reset)}
                 </div>
               )}
-              <section className="welcome" style={{ left: bird.x + bird.r * 0.81, top: bird.y }}>
-                <button className="chat" onClick={() => open('search')}>
-                  <b>
-                    欢迎来到 <em>{login}</em> 的宇宙！
-                  </b>
-                  <span>
-                    {repos.filter((o) => !o.isFork).length} 颗星球
-                    {repos.some((o) => o.isFork)
-                      ? '、' + repos.filter((o) => o.isFork).length + ' 颗卫星'
-                      : ''}
-                    ，出发吧！
-                  </span>
-                </button>
-              </section>
               <button
                 aria-label="小鸟的旅行手册"
                 onClick={() => open('help')}
                 className="bird-button"
                 style={{ width: bird.r * 1.6, height: bird.r * 2.1, left: bird.x, top: bird.y }}
               >
-                <img key={greeting} src="./bird.png" alt="W 帽小鸟" />
+                {!webgl && <img key={greeting} src="./bird.png" alt="W 帽小鸟" />}
               </button>
               <div className="dock">
                 <button onClick={chart}>
                   <Map />
                   <span>星图</span>
                 </button>
-                <button onClick={() => open('collection')}>
-                  <BookOpen />
-                  <span>图鉴</span>
-                </button>
-                <button onClick={() => open('search')}>
-                  <Search />
-                  <span>探索宇宙</span>
+                <button className="dock-end" onClick={() => phaseTo('bye')}>
+                  <DoorOpen />
+                  <span>结束旅程</span>
                 </button>
               </div>
               {webgl && zoom <= 1.1 && (
@@ -693,6 +1670,42 @@ function App() {
               )}
             </>
           )}
+          {(speech || (phase === 'flight' && !archived && !dialog)) && (
+            <section
+              key={phase === 'flight' ? 'leaving' : `map-${greeting}-${welcomeMode}`}
+              className={
+                'welcome ' +
+                (phase === 'flight'
+                  ? 'welcome-leaving'
+                  : welcomeMode === 'intro'
+                    ? 'welcome-intro'
+                    : welcomeMode === 'return'
+                      ? 'welcome-return'
+                      : '')
+              }
+              style={{
+                left: bird.x + bird.r * (mobile ? 0.88 : 0.96),
+                top: bird.y - bird.r * (mobile ? 0.16 : 0.3),
+              }}
+            >
+              <button className="chat" onClick={() => open('search')}>
+                <b>
+                  欢迎来到 <em>{login}</em> 的宇宙！
+                </b>
+                {journey ? (
+                  <span>热门航线 · 第 {journey.index + 1} 站，准备降落！</span>
+                ) : (
+                  <span>
+                    {repos.filter((o) => !o.isFork).length} 颗星球
+                    {repos.some((o) => o.isFork)
+                      ? '、' + repos.filter((o) => o.isFork).length + ' 颗卫星'
+                      : ''}
+                    ，出发吧！
+                  </span>
+                )}
+              </button>
+            </section>
+          )}
           {phase === 'flight' && !archived && (
             <div className="going">
               正在飞往 {repo.name}
@@ -704,13 +1717,36 @@ function App() {
           {!webgl && (phase === 'walk' || archived) && (
             <img className="flat-land" alt="" src={miniature(repo, uni?.snapshot)} />
           )}
-          {phase === 'walk' && !archived && (
+          {phase === 'walk' && !room && !archived && !poseMode && (
             <>
               <div className="groundTop">
-                <button className="glass pill" onClick={home}>
-                  <ArrowLeft size={18} />
-                  返回星图
-                </button>
+                {journey ? (
+                  <span className="route-controls">
+                    <button className="glass pill" onClick={home} aria-label="热门航线">
+                      <Compass size={17} />
+                      热门航线 · {journey.index + 1}
+                    </button>
+                    {nextStop >= 0 ? (
+                      <button
+                        className="glass pill route-next"
+                        disabled={loading}
+                        onClick={() => flyToStop({ route: journey.route, index: nextStop })}
+                      >
+                        下一站
+                        <ChevronRight size={16} />
+                      </button>
+                    ) : (
+                      <button className="glass pill" onClick={home}>
+                        换条航线
+                      </button>
+                    )}
+                  </span>
+                ) : (
+                  <button className="glass pill" onClick={home}>
+                    <ArrowLeft size={18} />
+                    返回星图
+                  </button>
+                )}
                 <div>
                   <b>{repo.name}</b>
                   {riverEvent && riverTime >= 0 ? (
@@ -723,10 +1759,52 @@ function App() {
                 </div>
               </div>
               {webgl && (
-                <button id="archivePin" className="landmark" onClick={visit}>
+                <button
+                  id="archivePin"
+                  className="landmark"
+                  style={{ display: 'none' }}
+                  onClick={() => changeRoom('archive')}
+                >
                   <House size={16} />
-                  档案馆
+                  <span>档案馆</span>
                 </button>
+              )}
+              {webgl && (
+                <button
+                  id="critterPin"
+                  className="critter-pin"
+                  style={{ display: 'none' }}
+                  onClick={() => setCritterTrigger((t) => ({ seq: t.seq + 1, id: nearCritter?.id }))}
+                >
+                  <MessageCircle size={14} />
+                  {nearCritter
+                    ? `${marks[nearCritter.name]?.[2] || nearCritter.name} · ${mobile ? '点我聊聊' : '按 F 打招呼'}`
+                    : '打招呼'}
+                </button>
+              )}
+              {webgl && (
+                <div
+                  id="critterBubble"
+                  className="critter-bubble"
+                  style={{ display: 'none' }}
+                  role="status"
+                  onClick={() =>
+                    critterSpeech && setCritterTrigger((t) => ({ seq: t.seq + 1, id: critterSpeech.id }))
+                  }
+                >
+                  {critterSpeech && (
+                    <>
+                      <div className="critter-bubble-head">
+                        <img src={portrait(critterSpeech.lang)} alt="" />
+                        <strong>{critterSpeech.pet}</strong>
+                        <span style={{ borderColor: critterSpeech.color + '88' }}>
+                          {critterSpeech.meta}
+                        </span>
+                      </div>
+                      <p>{critterSpeech.line}</p>
+                    </>
+                  )}
+                </div>
               )}
               {webgl && repo.languages.length > 0 && (
                 <div className="locate">
@@ -754,16 +1832,16 @@ function App() {
                   <BookOpenText size={20} />
                   进入档案馆
                 </button>
+                {webgl && btn('星球明信片', <Camera />, openPhotoMode)}
                 {btn('分享', <Share2 />, () => open('share'))}
-                {btn('语言图鉴', <BookOpen />, () => open('collection'))}
                 {webgl && btn('回到停机坪', <LocateFixed />, reset)}
               </div>
               <div className="walktips">
                 {!webgl
                   ? '当前设备使用静态星球预览'
                   : mobile
-                    ? '拖动地表漫游'
-                    : 'W A S D 漫游　 空格跳跃　 E 查看档案'}
+                    ? '拖动漫游 · 点伙伴互动'
+                    : 'W A S D 漫游　 空格跳跃　 F 找伙伴互动　 E 查看档案'}
                 {webgl && (
                   <button onClick={() => (input.jump = performance.now())}>
                     <ArrowUp size={16} />
@@ -771,27 +1849,136 @@ function App() {
                   </button>
                 )}
               </div>
-              <button className="end" onClick={() => phaseTo('bye')}>
+              <button className="end" onClick={() => (journey ? returnToBase() : phaseTo('bye'))}>
                 <DoorOpen size={17} />
-                结束旅程
+                {journey ? '回到基地' : '结束旅程'}
               </button>
             </>
           )}
-          {phase === 'bye' && (
+          {phase === 'walk' && !archived && poseMode && (
+            <>
+              <div className="photo-frame" aria-hidden="true">
+                <i className="pf-tl" />
+                <i className="pf-tr" />
+                <i className="pf-bl" />
+                <i className="pf-br" />
+              </div>
+              {!postcard && (
+                <div className="photo-bar">
+                  <span className="photo-hint">
+                    <Sparkles size={15} />
+                    {mobile ? '拖动画面调整角度，点 − / + 缩放' : '拖动画面调整角度，滚动滚轮缩放'}
+                  </span>
+                  <div className="photo-actions">
+                    <div className="photo-sky" role="group" aria-label="拍照天色切换">
+                      {(
+                        [
+                          ['day', <Sun size={14} key="d" />],
+                          ['dusk', <Sunset size={14} key="u" />],
+                          ['night', <Moon size={14} key="n" />],
+                        ] as const
+                      ).map(([m, icon]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          aria-pressed={activeMood === m}
+                          aria-label={SKY_LABELS[m]}
+                          title={SKY_LABELS[m]}
+                          onClick={() => setSkyOverride(m)}
+                        >
+                          {icon}
+                          <span>{SKY_LABELS[m]}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="photo-zoom">
+                      <button
+                        type="button"
+                        aria-label="拉远镜头"
+                        onClick={() => zoomPhoto(-0.18)}
+                        disabled={photoZoomPct <= 85}
+                      >
+                        <Minus size={16} />
+                      </button>
+                      <button type="button" title="重置拍照机位" onClick={resetPhotoCam}>
+                        {photoZoomPct}%
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="拉近镜头"
+                        onClick={() => zoomPhoto(0.18)}
+                        disabled={photoZoomPct >= 225}
+                      >
+                        <Plus size={16} />
+                      </button>
+                    </div>
+                    <button type="button" className="pill glass" onClick={() => setPoseMode(false)}>
+                      退出拍照
+                    </button>
+                    <button type="button" className="gold" onClick={takePostcard}>
+                      <Camera size={18} />
+                      拍一张明信片
+                    </button>
+                  </div>
+                </div>
+              )}
+              {shutterFlash && <div className="shutter-flash" aria-hidden="true" />}
+              {postcard && (
+                <div
+                  className="shade"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) setPostcard(null)
+                  }}
+                >
+                  <section
+                    ref={modalRef}
+                    className="modal panel-postcard"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="星球明信片预览"
+                  >
+                    <div className="modalhead">
+                      <h2>星球明信片</h2>
+                      {btn('关闭', <X />, () => setPostcard(null))}
+                    </div>
+                    <img className="postcard-img" src={postcard} alt={repo.name + ' 星球明信片'} />
+                    <div className="postcard-actions">
+                      <button type="button" className="pill glass" onClick={() => setPostcard(null)}>
+                        重拍一张
+                      </button>
+                      <button type="button" className="gold" onClick={() => downloadPostcard()}>
+                        <Download size={18} />
+                        保存 PNG 明信片
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
+            </>
+          )}
+          {phase === 'bye' && dialog !== 'atlas' && (
             <div className="goodbye">
-              <img className="returnbird" src="./bird.png" alt="" />
+              {!webgl && <img className="returnbird" src="./bird.png" alt="" />}
               <h1>下次再见，旅行者！</h1>
               <p>
-                你在 {login} 的宇宙里到访了 {repos.filter((r) => seen.includes(r.url)).length} 颗星球。
+                在 @{login} 的星系，本次共到访 {trip.length} 颗星球。
               </p>
-              <button className="gold" onClick={home}>
-                <Orbit />
-                回到星图
-              </button>
-              <button className="pill glass" onClick={() => open('search')}>
-                <Search size={19} />
-                探索其他宇宙
-              </button>
+              <div className="arrive-actions">
+                <button className="gold" onClick={returnToBase}>
+                  <House size={19} />
+                  返回我的基地
+                </button>
+                <button
+                  className="pill glass"
+                  onClick={() => {
+                    phaseTo('arrive', true)
+                    open('atlas')
+                  }}
+                >
+                  <Orbit size={19} />
+                  重返 {login} 星图
+                </button>
+              </div>
             </div>
           )}
           {archived && (
@@ -802,16 +1989,34 @@ function App() {
                 time={time}
                 setTime={setTime}
                 onClose={() => setTime(-1)}
+                showCrew={showCrew}
+                crew={crew}
+                onShowCrew={setShowCrew}
+                onMeetCrew={
+                  webgl && !repo.isEmpty
+                    ? (group) => {
+                        crew.setGroup(group)
+                        if (room) setTime(-1)
+                        else changeRoom('archive')
+                      }
+                    : undefined
+                }
+                onEnterRoom={webgl && !room && !repo.isEmpty ? () => changeRoom('archive') : undefined}
                 onVisitGate={
                   webgl
                     ? (gate) => {
+                        setIndoors(undefined)
                         setRiverEvent(repo.events[time])
                         input.go = { gate }
                         setTime(-1)
                       }
                     : undefined
                 }
-                onTravel={travel}
+                onTravel={(nextUser) =>
+                  travel(nextUser, null, false, {
+                    fromHost: uni ? { login: uni.login, avatarUrl: uni.avatarUrl } : null,
+                  })
+                }
                 onExpand={(next, selected) => {
                   setUni((u) =>
                     u ? { ...u, repos: u.repos.map((r) => (r.url === next.url ? next : r)) } : u,
@@ -825,29 +2030,31 @@ function App() {
           {planetErr && <div className="status">{planetErr}</div>}
         </>
       )}
-      {(dialog === 'atlas' || forming) && uni && current && (
-        <Suspense fallback={forming ? null : <div className="loader">正在展开星图…</div>}>
-          <Atlas
-            forming={forming}
-            universe={uni}
-            current={repo}
-            onChoose={(r) => choose(repos.indexOf(r))}
-            onClose={close}
-            onList={() => open('chart')}
-            seen={seen}
-            stars={stars}
-            reduce={reduce}
-          />
-        </Suspense>
+      {(dialog === 'atlas' || atlasClosing || forming) && uni && current && (
+        <Atlas
+          forming={forming}
+          closing={atlasClosing && dialog !== 'atlas'}
+          origin={atlasOrigin}
+          universe={uni}
+          current={repo}
+          onChoose={(r, origin) => choose(repos.indexOf(r), origin)}
+          onClose={close}
+          onList={() => open('chart')}
+          seen={seen}
+          stars={stars}
+          reduce={reduce}
+        />
       )}
       {dialog && dialog !== 'atlas' && (
         <div
           className="shade"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !loading && current) close()
+            if (e.target === e.currentTarget && !loading && (current || phase === 'cover')) close()
           }}
         >
           <section
+            ref={modalRef}
+            key={dialog}
             role="dialog"
             aria-modal="true"
             aria-label={titles[dialog]}
@@ -855,11 +2062,39 @@ function App() {
           >
             <div className="modalhead">
               <h2>{titles[dialog]}</h2>
-              {current && btn('关闭', <X />, close)}
+              {dialog === 'collection' && webgl && phase === 'cover' && !room && (
+                <button className="room-enter" onClick={() => changeRoom('cabin')}>
+                  <DoorOpen size={16} />
+                  进屋漫游
+                </button>
+              )}
+              {(current || phase === 'cover') && btn('关闭', <X />, close)}
             </div>
+            {dialog === 'routes' && (
+              <Suspense fallback={<p role="status">正在打开航线…</p>}>
+                <Routes
+                  initial={routeLanguage}
+                  onFilter={setRouteLanguage}
+                  seen={seen}
+                  current={phase === 'walk' ? selectedUrl : undefined}
+                  onChoose={flyToStop}
+                  loading={loading}
+                  onStarMap={
+                    journey && current
+                      ? () => travel(login, current.name, false, { direct: true })
+                      : undefined
+                  }
+                />
+              </Suspense>
+            )}
             {dialog === 'search' && (
               <>
                 <p>输入任意 GitHub 用户名，去看看 TA 的公开作品。</p>
+                <button className="pill glass find-route" disabled={loading} onClick={() => open('routes')}>
+                  <Compass size={16} />
+                  热门航线
+                  <ChevronRight size={15} />
+                </button>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault()
@@ -872,8 +2107,13 @@ function App() {
                       aria-label="GitHub 用户名"
                       placeholder="GitHub 用户名"
                       value={lookup}
-                      onChange={(e) => query(e.target.value)}
-                      autoFocus
+                      onChange={(e) => {
+                        query(e.target.value)
+                        if (fail) setFail('')
+                      }}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-initial-focus
                       maxLength={48}
                     />
                   </label>
@@ -882,16 +2122,66 @@ function App() {
                     <Rocket size={18} />
                   </button>
                 </form>
-                {fail && <p className="error">{fail}</p>}
-                <h3>最近访问</h3>
-                <div className="chips">
-                  {[...new Set([...recent, 'whitsats'])].map((name) => (
-                    <button key={name} disabled={loading} onClick={() => travel(name)}>
-                      <Globe2 size={16} />
-                      {name}
-                    </button>
-                  ))}
-                </div>
+                {fail && (
+                  <>
+                    <p className="error" role="alert">
+                      {fail}
+                    </p>
+                    {!loggedIn() && /限制了访问|限流/.test(fail) && (
+                      <button
+                        type="button"
+                        className="token-rescue"
+                        onClick={() => openTokenPanel(true, failedDestination)}
+                      >
+                        <KeyRound size={15} />
+                        连接 GitHub Token 后重试
+                        <ChevronRight size={15} />
+                      </button>
+                    )}
+                  </>
+                )}
+                {recent.length > 0 && (
+                  <>
+                    <div className="recent-head">
+                      <h3>最近访问</h3>
+                      {recent.length > 1 && (
+                        <button
+                          type="button"
+                          className="recent-clear"
+                          disabled={loading}
+                          onClick={() => setRecent([])}
+                        >
+                          清空
+                        </button>
+                      )}
+                    </div>
+                    <div className="chips">
+                      {recent.map((name) => (
+                        <span key={name} className="chip">
+                          <button
+                            type="button"
+                            className="chip-go"
+                            disabled={loading}
+                            onClick={() => travel(name)}
+                          >
+                            <Globe2 size={16} />
+                            {name}
+                          </button>
+                          <button
+                            type="button"
+                            className="chip-del"
+                            disabled={loading}
+                            aria-label={'移除最近访问 ' + name}
+                            title="移除记录"
+                            onClick={() => setRecent((prev) => prev.filter((it) => it !== name))}
+                          >
+                            <X size={13} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
                 {current && (
                   <button
                     className="refresh"
@@ -904,6 +2194,29 @@ function App() {
                       : '刷新当前宇宙的公开数据'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className={'token-banner' + (visitor ? ' connected' : '')}
+                  disabled={loading}
+                  onClick={() => openTokenPanel(true)}
+                >
+                  {visitor ? <ShieldCheck size={15} /> : <KeyRound size={15} />}
+                  <span>
+                    {visitor ? (
+                      <>
+                        已连接 <b>@{visitor.login}</b>
+                        {quota && ` · 剩余 ${quota.remaining}/${quota.limit}`}
+                      </>
+                    ) : loggedIn() ? (
+                      '查看 GitHub 连接'
+                    ) : (
+                      <>
+                        游客模式 · <b>连接 GitHub Token</b> 使用个人头像和更多查询额度
+                      </>
+                    )}
+                  </span>
+                  <ChevronRight size={15} />
+                </button>
               </>
             )}
             {dialog === 'chart' && (
@@ -912,7 +2225,7 @@ function App() {
                   <label className="input">
                     <Search size={19} />
                     <input
-                      autoFocus
+                      data-initial-focus
                       aria-label="查找仓库"
                       value={filter}
                       placeholder="查找仓库或语言"
@@ -960,48 +2273,265 @@ function App() {
               </>
             )}
             {dialog === 'collection' && (
-              <>
-                <p>已遇见 {species.length} 种伙伴。选择一位伙伴，去它所在的星球看看。</p>
-                <div className="species">
-                  {[
-                    ...new Set([
-                      ...species,
-                      ...repos.flatMap((r) => r.languages.map((l) => l.name)),
-                      ...Object.keys(marks),
-                    ]),
-                  ].map((name) => {
-                    const local = repo.languages.findIndex((l) => l.name === name),
-                      world =
-                        local >= 0 ? repo : repos.find((r) => r.languages.some((l) => l.name === name))
-                    return (
-                      <button
-                        key={name}
-                        disabled={!world}
-                        className={species.includes(name) ? 'found' : ''}
-                        onClick={() => {
-                          if (webgl && phase === 'walk' && local >= 0 && local < 8) {
-                            open(null)
-                            input.go = local
-                          } else if (world) choose(repos.indexOf(world))
-                        }}
-                      >
-                        <img src={portrait(name)} alt="" />
-                        <strong>{name}</strong>
-                        <small>
-                          {species.includes(name)
-                            ? marks[name]?.[2] || '星尘'
-                            : world
-                              ? '等待发现'
-                              : '本星系未发现'}
-                        </small>
-                      </button>
-                    )
-                  })}
+              <div className="cabin-body">
+                <div className="cabin-tabs" role="tablist" aria-label="基地收集小屋分区">
+                  {(
+                    [
+                      ['badges', '小徽章陈列室', <Award size={15} key="b" />, passport.unlockedCount],
+                      ['stamps', '星系纪念章', <Globe2 size={15} key="s" />, stamps.length],
+                      ['album', '星球相册本', <Images size={15} key="a" />, album.length],
+                      ['species', '语言小生物', <BookOpen size={15} key="p" />, species.length],
+                    ] as const
+                  ).map(([id, label, icon, count]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={cabinTab === id}
+                      className={'cabin-tab' + (cabinTab === id ? ' active' : '')}
+                      onClick={() => {
+                        setCabinTab(id)
+                        setAlbumView(null)
+                      }}
+                    >
+                      {icon}
+                      <span>{label}</span>
+                      <small>{count}</small>
+                    </button>
+                  ))}
                 </div>
-              </>
+
+                {cabinTab === 'badges' && (
+                  <div className="passport-card">
+                    <div className="passport-stats">
+                      <div>
+                        <strong>{passport.universes}</strong>
+                        <span>到访星系</span>
+                      </div>
+                      <div>
+                        <strong>{passport.planets}</strong>
+                        <span>着陆星球</span>
+                      </div>
+                      <div>
+                        <strong>{album.length}</strong>
+                        <span>相册明信片</span>
+                      </div>
+                      <div>
+                        <strong>
+                          {passport.speciesCount}/{passport.speciesTotal}
+                        </strong>
+                        <span>语言小生物</span>
+                      </div>
+                    </div>
+                    <div className="passport-badges-head">
+                      <span>
+                        <Award size={15} />
+                        小徽章陈列室
+                      </span>
+                      <small>
+                        已点亮 {passport.unlockedCount} / {passport.badges.length}
+                      </small>
+                    </div>
+                    <div className="passport-badges">
+                      {passport.badges.map((b) => (
+                        <div
+                          key={b.id}
+                          className={'pbadge pbadge-' + b.tone + (b.unlocked ? ' unlocked' : '')}
+                          title={b.desc}
+                        >
+                          <BadgeEmblem id={b.id} tone={b.tone} unlocked={b.unlocked} />
+                          <strong>{b.title}</strong>
+                          <span className="pbadge-desc">{b.desc}</span>
+                          <small>{b.unlocked ? '已点亮' : b.progress}</small>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {cabinTab === 'stamps' && (
+                  <div className="stamps-section">
+                    {stamps.length > 0 ? (
+                      <div className="stamps-grid">
+                        {stamps.map((s) => (
+                          <div key={s.login} className={'stamp-card stamp-' + s.theme}>
+                            <button
+                              type="button"
+                              className="stamp-go"
+                              onClick={() => {
+                                open(null)
+                                setCoverTarget(s.login)
+                                travel(s.login)
+                              }}
+                            >
+                              <img
+                                src={s.avatarUrl}
+                                alt=""
+                                onError={(e) => {
+                                  e.currentTarget.src = './bird.png'
+                                }}
+                              />
+                              <div className="stamp-info">
+                                <strong>@{s.login}</strong>
+                                <span>
+                                  {s.totalRepos && s.totalRepos >= s.visitedRepos
+                                    ? `${s.totalRepos} 颗星球 · `
+                                    : ''}
+                                  已踏足 {s.visitedRepos} 颗
+                                </span>
+                                <small>
+                                  印章日期 {new Date(s.lastVisitAt).toLocaleDateString('zh-CN')}
+                                </small>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              className="stamp-del"
+                              aria-label={'移除星系纪念章 ' + s.login}
+                              title="移除纪念章"
+                              onClick={() => setStamps((prev) => prev.filter((it) => it.login !== s.login))}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="cabin-empty">
+                        还没有星系纪念章。从星港启航拜访第一位 GitHub 创作者，就能盖下第一枚纪念印章！
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {cabinTab === 'album' && (
+                  <div className="album-section">
+                    {albumView ? (
+                      <div className="album-lightbox">
+                        <img src={albumView.dataUrl} alt={albumView.repoName} className="postcard-img" />
+                        <div className="album-light-meta">
+                          <strong>
+                            {albumView.repoName} · @{albumView.owner}
+                          </strong>
+                          <small>{new Date(albumView.createdAt).toLocaleString('zh-CN')}</small>
+                        </div>
+                        <div className="postcard-actions">
+                          <button type="button" className="pill glass" onClick={() => setAlbumView(null)}>
+                            返回相册本
+                          </button>
+                          <button
+                            type="button"
+                            className="pill glass"
+                            onClick={() => removeAlbumItem(albumView.id)}
+                          >
+                            <Trash2 size={16} />
+                            删除
+                          </button>
+                          <button
+                            type="button"
+                            className="gold"
+                            onClick={() => downloadPostcard(albumView.dataUrl, albumView.repoName)}
+                          >
+                            <Download size={17} />
+                            下载 PNG
+                          </button>
+                        </div>
+                      </div>
+                    ) : album.length > 0 ? (
+                      <div className="album-grid">
+                        {album.map((p) => (
+                          <div key={p.id} className="album-card">
+                            <button type="button" className="album-thumb" onClick={() => setAlbumView(p)}>
+                              <img src={p.dataUrl} alt={p.repoName} />
+                            </button>
+                            <div className="album-foot">
+                              <div>
+                                <strong>{p.repoName}</strong>
+                                <small>
+                                  @{p.owner} · {new Date(p.createdAt).toLocaleDateString('zh-CN')}
+                                </small>
+                              </div>
+                              <button
+                                type="button"
+                                className="stamp-del"
+                                aria-label={'删除相片 ' + p.repoName}
+                                onClick={() => removeAlbumItem(p.id)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="cabin-empty">
+                        星球相册本还是空的。着陆到任意星球后点击拍照按钮拍下明信片，会自动珍藏在这里！
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {cabinTab === 'species' && (
+                  <>
+                    <p>已遇见 {species.length} 种语言小生物，每次降落新语言星球都会点亮对应的伙伴。</p>
+                    <div className="species">
+                      {[...new Set([...species, ...Object.keys(marks)])].map((name) => (
+                        <div
+                          key={name}
+                          className={'species-card' + (species.includes(name) ? ' found' : '')}
+                        >
+                          <img src={portrait(name)} alt="" />
+                          <strong>{name}</strong>
+                          <small>{species.includes(name) ? marks[name]?.[2] || '星尘' : '等待遇见'}</small>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             {dialog === 'settings' && (
               <>
+                <div className="setting-faces">
+                  <div className="setting-faces-head">
+                    <span>
+                      <Smile size={16} />
+                      宇航员小脸
+                    </span>
+                    <small>
+                      {face === 'github'
+                        ? 'GitHub 头像'
+                        : CUTE_FACES.find((f) => f.id === face)?.label || '呆萌小机'}
+                    </small>
+                  </div>
+                  <div className="face-strip">
+                    {CUTE_FACES.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={'face-dot' + (face === f.id ? ' active' : '')}
+                        title={f.label}
+                        aria-label={'切换小脸：' + f.label}
+                        aria-pressed={face === f.id}
+                        onClick={() => pickFace(f.id)}
+                      >
+                        <FacePreview id={f.id} />
+                      </button>
+                    ))}
+                    {visitor && (
+                      <button
+                        type="button"
+                        className={'face-dot' + (face === 'github' ? ' active' : '')}
+                        title={'我的 GitHub 头像 (@' + visitor.login + ')'}
+                        aria-label="切换为我的 GitHub 头像"
+                        aria-pressed={face === 'github'}
+                        onClick={() => pickFace('github')}
+                      >
+                        <img src={visitor.avatar_url} alt={visitor.login} />
+                      </button>
+                    )}
+                  </div>
+                </div>
                 {(
                   [
                     ['互动音效', !mute, audioOn],
@@ -1029,53 +2559,188 @@ function App() {
                   旅行手册
                   <Keyboard size={20} />
                 </button>
-                {worker && (
-                  <button className="setting" onClick={() => open('login')}>
-                    {visitor ? '@' + visitor.login : 'GitHub 登录（可选）'}
-                    {github()}
+                <button className="setting" onClick={() => open('routes')}>
+                  热门航线
+                  <Compass size={20} />
+                </button>
+                <button className="setting" onClick={() => openTokenPanel(false)}>
+                  <span className="setting-label">
+                    {visitor ? '@' + visitor.login : loggedIn() ? 'GitHub 连接' : 'GitHub Token 授权'}
+                    {visitor && (
+                      <small className="setting-sub">
+                        GitHub 直连
+                        {quota ? ` · 剩余 ${quota.remaining}/${quota.limit}` : ''}
+                      </small>
+                    )}
+                  </span>
+                  <KeyRound size={19} />
+                </button>
+                {phase !== 'cover' && (
+                  <button
+                    className="setting"
+                    onClick={() => {
+                      open(null)
+                      setTime(-1)
+                      if (journey) returnToBase()
+                      else phaseTo('bye')
+                    }}
+                  >
+                    结束旅程
+                    <DoorOpen size={19} />
                   </button>
                 )}
-                <button
-                  className="setting"
-                  onClick={() => {
-                    open(null)
-                    setTime(-1)
-                    phaseTo('bye')
-                  }}
-                >
-                  结束旅程
-                  <DoorOpen size={19} />
-                </button>
               </>
             )}
-            {worker && dialog === 'login' && (
-              <>
+            {dialog === 'login' && (
+              <div className="token-panel">
                 {visitor ? (
                   <>
-                    <p>你的旅行者身份是 @{visitor.login}</p>
-                    <button
-                      className="pill glass"
-                      onClick={() => {
-                        logout()
-                        setVisitor(undefined)
-                        open(null)
-                      }}
-                    >
-                      <LogOut size={18} />
-                      退出登录
-                    </button>
+                    <div className="token-profile">
+                      <img src={visitor.avatar_url} alt={visitor.login} className="token-avatar" />
+                      <div className="token-profile-info">
+                        <b>@{visitor.login}</b>
+                        <span>
+                          GitHub 直连{tokenRemembered() ? ' · 已记住在此浏览器' : ' · 仅本次会话'}
+                        </span>
+                        {quota && (
+                          <small>
+                            当前 API 剩余额度：{quota.remaining} / {quota.limit}
+                            {quota.resetAt > Date.now()
+                              ? `（约 ${Math.max(1, Math.ceil((quota.resetAt - Date.now()) / 60000))} 分钟后重置）`
+                              : ''}
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                    <p className="token-note">
+                      <ShieldCheck size={14} />
+                      可在旅行设置中选用 GitHub 头像。断开连接后仍能以游客身份探索公开仓库。
+                    </p>
+                    <div className="token-actions">
+                      <button
+                        type="button"
+                        className="gold"
+                        onClick={() => {
+                          open(null)
+                          travel(visitor.login)
+                        }}
+                      >
+                        <Rocket size={17} />
+                        逛逛我的宇宙
+                      </button>
+                      <button type="button" className="pill glass" onClick={disconnect}>
+                        <LogOut size={17} />
+                        清除 Token
+                      </button>
+                    </div>
+                  </>
+                ) : loggedIn() ? (
+                  <>
+                    <p role="status">
+                      {tokenBusy
+                        ? '正在验证 GitHub 账号…'
+                        : '暂时无法获取账号信息。你可以重新验证，或断开连接后以游客身份继续。'}
+                    </p>
+                    <div className="token-actions">
+                      <button type="button" className="gold" onClick={restoreVisitor} disabled={tokenBusy}>
+                        <RefreshCw size={17} />
+                        重新验证
+                      </button>
+                      <button type="button" className="pill glass" onClick={disconnect}>
+                        <LogOut size={17} />
+                        断开连接
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <>
-                    <p>
-                      所有公开星球都能直接探索。登录后可使用自己的 GitHub 头像，批量读取仓库的语言组成。
-                    </p>
-                    <button className="gold" onClick={signIn}>
-                      {github()}使用 GitHub 登录
-                    </button>
+                    <div className="token-step">
+                      <div className="token-step-head">
+                        <span className="token-badge">1</span>
+                        <b>在 GitHub 创建个人访问令牌</b>
+                      </div>
+                      <p>
+                        只需读取公开仓库。使用经典令牌时，保持权限全部不勾选，点击 Generate token 后复制。
+                      </p>
+                      <div className="token-links">
+                        <a className="token-link" href={TOKEN_CREATE_URL} target="_blank" rel="noreferrer">
+                          {github()}
+                          在 GitHub 创建 Token
+                          <ExternalLink size={14} />
+                        </a>
+                        <a
+                          className="token-sublink"
+                          href={FINE_GRAINED_TOKEN_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          或创建细粒度令牌 ↗
+                        </a>
+                      </div>
+                    </div>
+                    <form className="token-form" onSubmit={submitToken}>
+                      <div className="token-step-head">
+                        <span className="token-badge">2</span>
+                        <b>粘贴 Token</b>
+                      </div>
+                      <label className="input token-input">
+                        <KeyRound size={17} />
+                        <input
+                          aria-label="GitHub Personal Access Token"
+                          type={tokenShow ? 'text' : 'password'}
+                          placeholder="粘贴 ghp_... 或 github_pat_..."
+                          value={tokenInput}
+                          disabled={tokenBusy}
+                          aria-invalid={!!tokenErr}
+                          aria-describedby={tokenErr ? 'token-error' : 'token-note'}
+                          onChange={(e) => {
+                            setTokenInput(e.target.value)
+                            if (tokenErr) setTokenErr('')
+                          }}
+                          autoComplete="off"
+                          spellCheck={false}
+                          data-initial-focus={mobile ? undefined : true}
+                        />
+                        <button
+                          type="button"
+                          className="token-eye"
+                          aria-label={tokenShow ? '隐藏 Token' : '显示 Token'}
+                          title={tokenShow ? '隐藏 Token' : '显示 Token'}
+                          onClick={() => setTokenShow((v) => !v)}
+                        >
+                          {tokenShow ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </label>
+                      <label className="token-check">
+                        <input
+                          type="checkbox"
+                          checked={tokenRemember}
+                          disabled={tokenBusy}
+                          onChange={(e) => setTokenRemember(e.target.checked)}
+                        />
+                        <span>在此浏览器记住 Token（仅限私人设备）</span>
+                      </label>
+                      {tokenErr && (
+                        <p className="error" id="token-error" role="alert">
+                          {tokenErr}
+                        </p>
+                      )}
+                      <p className="token-note" id="token-note">
+                        <ShieldCheck size={14} />
+                        {tokenRemember
+                          ? 'Token 会保存在此浏览器的本地存储中，可随时在旅行设置中清除。'
+                          : '默认仅在当前会话保存 Token，浏览器直接连接 api.github.com。'}
+                      </p>
+                      <div className="token-actions">
+                        <button type="submit" className="gold" disabled={tokenBusy || !tokenInput.trim()}>
+                          <ShieldCheck size={17} />
+                          {tokenBusy ? '正在验证…' : tokenReturn.retry ? '连接并重试' : '验证并连接'}
+                        </button>
+                      </div>
+                    </form>
                   </>
                 )}
-              </>
+              </div>
             )}
             {dialog === 'share' && uni && (
               <>
@@ -1106,16 +2771,38 @@ function App() {
             )}
             {dialog === 'help' && (
               <>
-                <p>我是戴着 W 帽子的小鸟！每一颗星球都是一份真实的 GitHub 作品，卫星代表 Fork 仓库。</p>
                 <p>
-                  点两侧的星球切换目的地，拖动中央星球转一圈。点「着陆探索」后，就能拖动地表或使用 WASD
-                  走动。
+                  我是戴着 W 帽子的小鸟！在基地输入 GitHub
+                  用户名，我就陪你去探索这位创作者的星系。也可以从「热门航线」挑一颗新星球直接着陆。
                 </p>
-                <p>走进档案馆，拖动时间轴查看提交和版本记录。点左上角的用户名，还能去其他人的宇宙串门。</p>
-                <button className="gold" onClick={chart}>
-                  <Compass size={18} />
-                  打开星图
-                </button>
+                <p>
+                  选好星球后点「着陆探索」，跟语言小生物打个招呼，拍张星球明信片。点「进入档案馆」可以翻看仓库时间线和贡献者名单。
+                </p>
+                {webgl && (
+                  <p>
+                    点基地或星球上的小屋进门。拖动转视角，点地板走动，靠近展品按 E
+                    查看。档案馆里点「近看同伴」就能看贡献者传星星，点铭牌还能去他们的星系串门。
+                  </p>
+                )}
+                <p>
+                  结束旅程回到你的基地后，打开右上角「收集小屋」，就能翻看所有小徽章、小星系纪念章与星球相册本。
+                </p>
+                {journey ? (
+                  <button className="gold" onClick={() => open('routes')}>
+                    <Compass size={18} />
+                    热门航线
+                  </button>
+                ) : uni && phase !== 'cover' ? (
+                  <button className="gold" onClick={chart}>
+                    <Compass size={18} />
+                    打开星图
+                  </button>
+                ) : (
+                  <button className="gold" onClick={close}>
+                    <Rocket size={18} />
+                    回到基地启航
+                  </button>
+                )}
               </>
             )}
           </section>

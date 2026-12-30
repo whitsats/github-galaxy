@@ -1,7 +1,8 @@
 import * as T from 'three'
-import { Kit, random } from './planetKit'
+import { ecoTag, Kit, random } from './planetKit'
 import type { Regions } from './regions'
-import { languageToy } from './languageToys'
+import { languageToy, languageToyRadius } from './languageToys'
+import { bootPrint } from './snow'
 
 type Theme = 'forest' | 'ice' | 'peach'
 const { sin, cos, sqrt, PI } = Math
@@ -46,6 +47,10 @@ export function surfaceGrain(grain: () => number) {
   return bumpMap
 }
 
+function reliefAt(p: T.Vector3) {
+  return sin(7 * p.x + 6 * p.y) * cos(9 * p.z - 4 * p.y) + 0.35 * cos(12 * p.x + 19 * p.y + p.z)
+}
+
 function landscape(theme: Theme, seed: number, regions?: Regions) {
   const group = new T.Group()
   const forest = theme === 'forest',
@@ -72,8 +77,7 @@ function landscape(theme: Theme, seed: number, regions?: Regions) {
           ? T.MathUtils.lerp(rim, (side * PI) / 2, j / (rows.length - 1))
           : start + offset * width
         const p = surface(theme, a, b)
-        const relief =
-          sin(7 * p.x + 6 * p.y) * cos(9 * p.z - 4 * p.y) + 0.35 * cos(12 * p.x + 19 * p.y + p.z)
+        const relief = reliefAt(p)
         const speckle = sin(18 * p.y - 16 * p.x + 5 * p.z) * cos(20 * p.x + 9 * p.z)
         const variation = wet ? 0.055 * relief : 0.086 * relief + 0.038 * speckle + 0.037 * (grain() - 0.5)
         p.multiplyScalar(r + (side ? 0.006 * relief * Math.min(1, j / 3) : 0))
@@ -267,6 +271,24 @@ export function archiveBase(theme: Theme) {
   return new T.Vector3(x, y, sqrt(1 - x * x - y * y)).multiplyScalar(theme === 'forest' ? 1 : 1.016)
 }
 
+// Use one placement for the baked facade, the hinge and the interactive doorway.
+function placeArchive(k: Kit, theme: Theme, shade = true) {
+  const [size, radius, twist, pitch] = {
+    forest: [0.94, 0.335, -0.04, -0.12],
+    ice: [0.91, 0.324, 0, -0.08],
+    peach: [0.933, 0.32, 0, -0.089],
+  }[theme]
+  k.at(archiveBase(theme), size, shade ? radius : 0, twist, pitch)
+}
+
+export function archiveDoor(theme: Theme) {
+  const k = new Kit(1)
+  placeArchive(k, theme, false)
+  const center = new T.Vector3(0, 0.136, 0.221).applyMatrix4(k.frame)
+  const hinge = k.frame.multiply(new T.Matrix4().makeTranslation(-0.052, 0, 0.219))
+  return { center, hinge, inverse: hinge.clone().invert() }
+}
+
 function telescope(k: Kit) {
   // Tilt the tube toward the sky and out of the dome, with a gold-rimmed lens.
   k.drum('#254079', [0, 0.442, 0], 0.09, 0.123, 0.067)
@@ -364,6 +386,10 @@ function entrance(k: Kit, trim: string, theme: Theme) {
       bevelThickness: 0.004,
       bevelSegments: 3,
     })
+    if (w === 0.052) {
+      k.add(new T.ShapeGeometry(shape), '#fff1b0', [0, 0, 0.214], undefined, undefined, 'lamp')
+      k.tag = ecoTag.door
+    }
     k.add(g, c, [0, 0, z])
   }
   for (const x of [-0.03, -0.01, 0.01, 0.03]) {
@@ -394,21 +420,51 @@ function entrance(k: Kit, trim: string, theme: Theme) {
   k.ball('#723124', [0.032, 0.121, 0.218], 0.017, 0.017, 0.009)
   k.ball(gold, [0.032, 0.122, 0.226], 0.013, 0.013, 0.011, 'ceramic')
   k.ball(cream, [0.028, 0.128, 0.235], 0.004)
+  k.tag = 0
   for (const side of [-1, 1]) {
     k.frame.copy(parent).multiply(new T.Matrix4().makeRotationY(side * 0.727))
-    k.box(trim, [0, 0.149, 0.189], [0.109, 0.126, 0.035], 0.018)
-    k.box('#944b29', [0, 0.147, 0.206], [0.095, 0.106, 0.01], 0.009)
+    const casing = theme === 'ice' ? '#386093' : theme === 'forest' ? '#8d342d' : '#a62f55'
+    k.box(casing, [0, 0.149, 0.189], [0.125, 0.134, 0.036], 0.016)
+    k.box(trim, [0, 0.149, 0.199], [0.115, 0.126, 0.028], 0.012)
+    k.box('#713528', [0, 0.147, 0.208], [0.098, 0.109, 0.013], 0.008)
     for (const dx of [-1, 1])
       for (const dy of [-1, 1]) {
         const x = 0.023 * dx,
           y = 0.149 + 0.024 * dy
-        k.box('#ffad2d', [x, y, 0.213], [0.04, 0.046, 0.009], 0.005, 0, 'lamp')
-        k.box(dy > 0 ? '#fff2b3' : '#ffdc7a', [x, y, 0.215], [0.034, 0.04, 0.008], 0.004, 0, 'lamp')
+        k.box('#ec8b39', [x, y, 0.214], [0.041, 0.046, 0.006], 0.003, 0, 'lamp')
+        k.box(
+          dy > 0 ? '#ffe397' : '#ffbd63',
+          [x, y - 0.002, 0.216],
+          [0.035, 0.037, 0.005],
+          0.002,
+          0,
+          'lamp',
+        )
+        k.box(
+          dy > 0 ? '#fff5c3' : '#ffe9a4',
+          [x - 0.003, y, 0.219],
+          [0.006, 0.031, 0.001],
+          0,
+          -0.48,
+          'lamp',
+        )
+        k.box('#fff6cc', [x + 0.006, y + 0.004, 0.219], [0.002, 0.019, 0.001], 0, -0.48, 'lamp')
       }
-    k.box(wood, [0, 0.148, 0.218], [0.091, 0.007, 0.012], 0.003)
-    k.box(wood, [0, 0.147, 0.218], [0.008, 0.098, 0.012], 0.003)
+    k.box(wood, [0, 0.148, 0.22], [0.097, 0.007, 0.012], 0.003)
+    k.box(wood, [0, 0.147, 0.22], [0.008, 0.104, 0.012], 0.003)
+    k.box('#da8842', [0, 0.151, 0.226], [0.093, 0.0025, 0.002])
+    k.ball(gold, [0, 0.148, 0.228], 0.006, 0.006, 0.003, 'ceramic')
+    for (const s of [-1, 1]) {
+      k.box(casing, [s * 0.055, 0.151, 0.213], [0.01, 0.117, 0.012], 0.004)
+      for (const y of [0.109, 0.19]) k.ball(gold, [s * 0.054, y, 0.22], 0.0035)
+    }
+    k.box(casing, [0, 0.205, 0.21], [0.134, 0.014, 0.046], 0.005)
+    k.box('#f5af54', [0, 0.205, 0.232], [0.121, 0.005, 0.006], 0.002, 0, 'ceramic')
     k.box(cream, [0, 0.083, 0.201], [0.127, 0.018, 0.055], 0.008)
-    k.box(theme === 'ice' ? snow : '#dd8043', [0, 0.208, 0.205], [0.115, 0.012, 0.041], 0.005)
+    if (theme === 'ice') {
+      k.ball(snow, [0, 0.215, 0.212], 0.069, 0.009, 0.023)
+      k.ball(snow, [0.034 * side, 0.215, 0.219], 0.027, 0.015, 0.018)
+    }
     windowBox(k, theme, side)
   }
   // Bent iron bracket and a brass porch lamp beside the arch.
@@ -425,10 +481,14 @@ function entrance(k: Kit, trim: string, theme: Theme) {
   k.drum('#744332', [0, 0.129, 0.24], 0.015, 0.01, 0.006)
   k.ball(gold, [0, 0.124, 0.24], 0.006)
   // Three facets of the back wall remain visible from the far side.
-  for (const a of [2.2, PI, (2 * tau) / 3]) {
+  for (const a of [2.16, PI, tau - 2.16]) {
     k.frame.copy(parent).multiply(new T.Matrix4().makeRotationY(a))
-    k.ball('#ffe395', [0, 0.144, 0.194], 0.048, 0.048, 0.008, 'lamp')
-    k.ring(trim, [0, 0.144, 0.192], 0.046, 0.009, true)
+    k.ring('#693332', [0, 0.144, 0.19], 0.053, 0.011, true)
+    k.ring(trim, [0, 0.144, 0.195], 0.05, 0.008, true)
+    k.ring(gold, [0, 0.144, 0.2], 0.044, 0.003, true)
+    k.ball('#ffd37c', [0, 0.144, 0.194], 0.043, 0.043, 0.008, 'lamp')
+    k.ball('#fff4c2', [-0.015, 0.165, 0.202], 0.004, 0.015, 0.0015, 'lamp', -0.61)
+    k.box(wood, [0, 0.088, 0.193], [0.089, 0.011, 0.041], 0.005)
     k.box(wood, [0, 0.144, 0.202], [0.092, 0.008, 0.007], 0.003)
     k.box(wood, [0, 0.144, 0.202], [0.008, 0.092, 0.007], 0.003)
   }
@@ -461,7 +521,9 @@ function entrance(k: Kit, trim: string, theme: Theme) {
       const x = s * (0.078 + 0.006 * j),
         y = 0.046 - 0.035 * j,
         z = 0.23 + 0.028 * j
-      k.drum('#793821', [x, y + 0.006, z], 0.011, 0.013, 0.151)
+      // Sink each post into the sloping bank without raising its finial.
+      const extra = j === 0 ? 0.048 : 0.018
+      k.drum('#793821', [x, y + 0.006 - extra / 2, z], 0.011, 0.013, 0.151 + extra)
       k.drum('#e99b46', [x, y + 0.062, z], 0.0125, 0.0125, 0.012, 'ceramic')
       k.ball('#efa54c', [x, y + 0.079, z], 0.016, 0.016, 0.016, 'ceramic')
     }
@@ -475,11 +537,12 @@ function entrance(k: Kit, trim: string, theme: Theme) {
   const foot = new T.Vector3(0, -0.08, 0.316).applyMatrix4(parent).normalize()
   k.at(foot.multiplyScalar(theme === 'forest' ? 1 : 1.016), 1, 0.184)
   k.frame.copy(parent)
+  k.blockAt([0, 0, 0.272], 0.128)
   k.close = true
 }
 
 function cottage(k: Kit, theme: Theme) {
-  k.block(0.248)
+  k.block(0.262)
   const pink = theme === 'peach',
     ice = theme === 'ice'
   const roof = ice ? '#366fc8' : pink ? '#da3964' : '#e7453d'
@@ -594,9 +657,13 @@ function cottage(k: Kit, theme: Theme) {
     k.drum(cream, [-0.138, 0.461, -0.033], 0.052, 0.052, 0.033)
     k.ring(cream, [-0.138, 0.476, -0.033], 0.047, 0.007)
     k.drum('#593048', [-0.138, 0.478, -0.033], 0.038, 0.038, 0.003)
+    k.tag = ecoTag.smoke
     k.ball('#f0e3ff', [-0.14, 0.514, -0.033], 0.021, 0.024, 0.022)
+    k.tag = ecoTag.smoke + 1
     k.ball('#f7eeff', [-0.164, 0.572, -0.033], 0.038, 0.032, 0.035)
+    k.tag = ecoTag.smoke + 2
     k.ball('#f7eeff', [-0.204, 0.584, -0.033], 0.026, 0.023, 0.023)
+    k.tag = 0
   }
 }
 
@@ -632,6 +699,17 @@ function pineTier(width: number, phase: number, detail: boolean) {
   return geo
 }
 
+// Shrink or skip a prop cleanly if a different repository's language mix assigns
+// a wider landmark next to an existing obstacle.
+function fitFrame(k: Kit, neededRadius: number, minScale = 0.62) {
+  const room = k.clearRadius(0.005)
+  if (room >= neededRadius) return true
+  const ratio = room / neededRadius
+  if (ratio < minScale) return false
+  k.frame.scale(new T.Vector3(ratio, ratio, ratio))
+  return true
+}
+
 // Every site samples the same warped region as the terrain beneath it.
 function habitat(k: Kit, shape: Theme, i: number, kind: 'tree' | 'spire' | 'candy' = 'tree') {
   const patch = k.regions?.at(k.frame)
@@ -656,18 +734,26 @@ function habitat(k: Kit, shape: Theme, i: number, kind: 'tree' | 'spire' | 'cand
       const prior = k.frame.clone()
       if (key === 'JavaScript') k.frame.scale(new T.Vector3(0.85, 0.94, 0.85))
       k.frame.multiply(new T.Matrix4().makeRotationY(-point.x * 0.46))
-      if (languageToy(k, key, i)) return
+      const toyR = languageToyRadius(key)
+      if (toyR && fitFrame(k, toyR, 0.68) && languageToy(k, key, i)) return
       k.frame.copy(prior)
     }
   }
-  if (biome === 'ice' && (kind === 'spire' || (shape !== 'ice' && i % 3 === 0))) return crystal(k)
-  if (kind === 'spire' && biome === 'peach' && languageToy(k, key || '', i)) return
-  if (biome === 'peach' && (kind === 'candy' || (shape === 'forest' && i % 6 === 1 && point.y > 0.1)))
-    return sweet(k)
+  if (biome === 'ice' && (kind === 'spire' || (shape !== 'ice' && i % 3 === 0))) {
+    if (fitFrame(k, 0.185, 0.62)) return crystal(k)
+  }
+  if (kind === 'spire' && biome === 'peach') {
+    const toyR = languageToyRadius(key || '')
+    if (toyR && fitFrame(k, toyR, 0.68) && languageToy(k, key || '', i)) return
+  }
+  if (biome === 'peach' && (kind === 'candy' || (shape === 'forest' && i % 6 === 1 && point.y > 0.1))) {
+    if (fitFrame(k, 0.132, 0.62)) return sweet(k)
+  }
+  if (!fitFrame(k, 0.15, 0.58)) return
   tree(k, biome, i)
 }
 function tree(k: Kit, theme: Theme, i: number) {
-  k.block(0.135)
+  k.block(0.15)
   const pink = theme === 'peach',
     ice = theme === 'ice'
   const palette = pink
@@ -697,6 +783,7 @@ function tree(k: Kit, theme: Theme, i: number) {
       )
     }
   }
+  k.tag = ecoTag.canopy
   if (ice || (!pink && i % 5 === 2)) {
     for (let j = 0; j < 3; j++) {
       const width = 0.118 - 0.021 * j
@@ -781,6 +868,7 @@ function tree(k: Kit, theme: Theme, i: number) {
       -0.46,
     )
   }
+  k.tag = 0
 }
 
 function bridge(k: Kit) {
@@ -789,16 +877,18 @@ function bridge(k: Kit) {
     k.box(
       j % 2 ? '#df8c47' : '#f9bd6f',
       [0.05 * j, 0.082 - j * j * 0.0047, 0],
-      [0.048, 0.045, 0.167],
+      [0.048, 0.045, 0.245],
       0.009,
       -j * 0.17,
     )
   }
-  for (const z of [-0.085, 0.085]) {
+  for (const z of [-0.124, 0.124]) {
     for (const x of [-0.19, 0.19]) {
       k.drum(wood, [x, 0.039, z], 0.02, 0.022, 0.184)
       k.ball(gold, [x, 0.128, z], 0.026, 0.018, 0.026)
+      k.blockAt([x, 0, Math.sign(z) * 0.158], 0.016)
     }
+    k.blockAt([0, 0, Math.sign(z) * 0.16], 0.014)
     k.add(
       new T.TubeGeometry(
         new T.QuadraticBezierCurve3(
@@ -831,7 +921,7 @@ function flowers(k: Kit, tint: string, daisy = false) {
 }
 
 function forestDiorama(k: Kit) {
-  k.at(archiveBase('forest'), 0.94, 0.335, -0.04, -0.12)
+  placeArchive(k, 'forest')
   cottage(k, 'forest')
   bridge(k)
   const grove = [
@@ -898,6 +988,7 @@ function forestDiorama(k: Kit) {
     }
   }
   k.place(0.666, -0.072, 1, 0.147, 1, -0.19, -1.07)
+  k.block(0.158)
   k.box(wood, [0, 0.059, 0], [0.037, 0.17, 0.035])
   k.box('#ac6538', [0, 0.159, 0], [0.295, 0.156, 0.052], 0.026)
   k.box('#e8a95e', [0, 0.165, 0.024], [0.274, 0.13, 0.029], 0.024)
@@ -934,48 +1025,61 @@ function forestDiorama(k: Kit) {
     k.ball('#c8fffc', [0, 0.001, 0], 0.006, 0.007, 0.018 + 0.033 * k.rnd(), 'lamp')
   }
 }
+
+// Hard edges need distinct normals on each facet. Reuse the same pair of
+// unit meshes for every crystal, including the smaller ones along the coast.
+const crystalBody = new T.CylinderGeometry(0.85, 1, 1, 6).toNonIndexed()
+const crystalTip = new T.ConeGeometry(0.85, 1.5, 6, 1, true).toNonIndexed()
+crystalBody.computeVertexNormals()
+crystalTip.computeVertexNormals()
+
 function crystal(k: Kit) {
-  k.block(0.174)
+  k.block(0.185)
   const patch = k.regions?.at(k.frame)
+  k.tag = ecoTag.crystal
   for (const [x, y, angle, r, h, c] of [
     [0, 0, 0.04, 0.107, 0.407, '#44abef'],
     [-0.082, 0, 0.39, 0.073, 0.248, '#45d4fb'],
     [0.072, 0, -0.31, 0.062, 0.218, '#729aff'],
   ] as const) {
-    const shape = new T.CylinderGeometry(r * 0.85, r, h, 6)
-    const top = new T.ConeGeometry(r * 0.86, r * 1.5, 6)
     const body = new T.Color(c)
     if (patch?.name) body.lerp(patch.canopy, 0.74)
     k.add(
-      shape,
+      crystalBody,
       '#' + body.getHexString(),
       [x - sin(angle) * h * 0.47, y + cos(angle) * h * 0.47, 0],
-      [1, 1, 1],
+      [r, h, r],
       [0, 0, angle],
       'glass',
     )
     k.add(
-      top,
+      crystalTip,
       patch?.name ? patch.fruit : '#b5fbff',
       [x - sin(angle) * (h * 0.97 + r * 0.75), y + cos(angle) * (h * 0.97 + r * 0.75), 0],
-      [1, 1, 1],
+      [r, r, r],
       [0, 0, angle],
       'glass',
     )
   }
+  k.tag = 0
 }
 
 function iceDiorama(k: Kit) {
-  k.at(archiveBase('ice'), 0.91, 0.324, 0, -0.08)
+  placeArchive(k, 'ice')
   cottage(k, 'ice')
-  // Paired boot tracks lead to the observatory.
-  for (let i = 0; i < 13; i++) {
-    const x = 0.117 + 0.094 * sin(i * 0.47) - 0.029 * (i % 2 ? 1 : -1),
-      y = 0.805 - 0.059 * i
-    k.place(x, y, 1, 0, 1.016, -0.51 * cos(i * 0.414))
-    k.ball('#619cce', [0, 0.003, 0], 0.021, 0.008, 0.032)
-    k.ball('#ebffff', [0, 0.008, 0.027], 0.021, 0.008, 0.011)
+  // A short, staggered approach to the steps. Measure strides along the
+  // sphere so they don't stretch into a row of bumps near the pole.
+  const tread = bootPrint()
+  for (let i = 0; i < 9; i++) {
+    const side = i % 2 ? -1 : 1
+    const angle = 0.67 + i * 0.087 + 0.006 * sin(4 * i)
+    const x = 0.124 + 0.048 * sin(i * 0.58) + side * 0.024
+    const p = new T.Vector3(x, cos(angle) * sqrt(1 - x * x), sin(angle) * sqrt(1 - x * x))
+    const yaw = PI + 0.31 * cos(i * 0.58) + side * 0.12
+    k.at(p.multiplyScalar(1.0184 + 0.006 * reliefAt(p)), 0.11, 0, yaw)
+    k.add(tread, '#ffffff', [0, 0, 0], undefined, undefined, 'shadow')
   }
+  tread.dispose()
   const spires = [
     [-0.496, 0.872, 1.22],
     [-0.285, 0.892, 0.67],
@@ -998,10 +1102,10 @@ function iceDiorama(k: Kit) {
     [0.586, 0.764, 0.63],
     [0.898, 0.405, 0.72],
     [0.775, 0.194, 0.67],
-    [-0.546, 0.356, 0.88],
-    [-0.38, 0.356, 0.69],
-    [0.296, 0.336, 0.91],
-    [0.424, 0.24, 0.58],
+    [-0.568, 0.378, 0.88],
+    [-0.34, 0.335, 0.69],
+    [0.268, 0.358, 0.91],
+    [0.472, 0.215, 0.58],
     [0.729, -0.509, 0.75],
     [-0.25, -0.827, 0.57],
   ]
@@ -1018,6 +1122,7 @@ function iceDiorama(k: Kit) {
     [-0.86, -0.362, 0.64],
   ]) {
     k.place(x, y, s, 0.196, 0.963, 0.09)
+    k.block(0.152)
     k.drum('#7bcaff', [0, 0.007, 0], 0.144, 0.134, 0.05, 'clay', 7)
     k.ball(snow, [0, 0.031, 0], 0.148, 0.022, 0.143)
   }
@@ -1029,6 +1134,7 @@ function iceDiorama(k: Kit) {
     [-0.694, 0.203],
   ]) {
     k.place(x, y, 0.88, 0.121, 1.016)
+    k.block(0.105)
     for (let i = -1; i <= 1; i++)
       k.ball(i === 0 ? '#749aca' : '#a2c4de', [i * 0.047, 0.004, 0], 0.041, i === 0 ? 0.055 : 0.04, 0.049)
   }
@@ -1041,7 +1147,7 @@ function iceDiorama(k: Kit) {
 }
 
 function sweet(k: Kit) {
-  k.block(0.092)
+  k.block(0.132)
   k.drum(cream, [0, 0.142, 0], 0.018, 0.019, 0.297)
   k.ball('#fffaee', [0, 0.367, 0], 0.134, 0.134, 0.068, 'ceramic')
   const path: T.Vector3[] = []
@@ -1059,7 +1165,7 @@ function sweet(k: Kit) {
 }
 
 function peachDiorama(k: Kit) {
-  k.at(archiveBase('peach'), 0.933, 0.32, 0, -0.089)
+  placeArchive(k, 'peach')
   cottage(k, 'peach')
   for (let i = 0; i < 6; i++) {
     k.place(-0.121 + 0.201 * sin(i * 0.582), 0.825 - 0.076 * i, 1, 0, 1.016)
@@ -1085,7 +1191,7 @@ function peachDiorama(k: Kit) {
     [-0.311, 0.279, 0.87],
     [-0.496, 0.281, 0.66],
     [0.109, 0.312, 0.93],
-    [0.278, 0.252, 0.592],
+    [0.375, 0.225, 0.592],
   ]
   grove.forEach(([x, y, s], i) => {
     k.place(x, y, s, 0.243, 1.016)
@@ -1099,6 +1205,7 @@ function peachDiorama(k: Kit) {
   ]) {
     k.place(x, y, s, 0.164, 0.96, 0.07)
     const flavor = k.regions?.at(k.frame)?.name
+    k.block(flavor === 'JavaScript' ? 0.162 : flavor === 'Ruby' ? 0.156 : 0.152)
     if (flavor === 'Ruby') {
       const jewel = new T.LatheGeometry(
         [
@@ -1166,10 +1273,18 @@ function peachDiorama(k: Kit) {
 function details(k: Kit, theme: Theme) {
   // Plants on the far side become visible while orbiting a world.
   for (let i = 0; i < 12; i++) {
-    const a = PI * (0.62 + 0.76 * k.rnd())
-    const b = edge(theme, a) + (theme === 'forest' && i % 2 === 0 ? -1 : 1) * (0.245 + 0.67 * k.rnd())
-    k.at(surface(theme, a, b).multiplyScalar(theme === 'forest' ? 1 : 1.016), 0.55 + 0.36 * k.rnd(), 0.211)
-    habitat(k, theme, i)
+    const size = 0.55 + 0.36 * k.rnd()
+    let placed = false
+    for (let attempt = 0; attempt < 18 && !placed; attempt++) {
+      const a = PI * (0.62 + 0.76 * k.rnd())
+      const b = edge(theme, a) + (theme === 'forest' && i % 2 === 0 ? -1 : 1) * (0.245 + 0.67 * k.rnd())
+      const dir = surface(theme, a, b)
+      const clear = k.obstacles.every((ob) => dir.distanceTo(ob.center) >= ob.radius + 0.18 * size + 0.04)
+      if (!clear) continue
+      k.at(dir.multiplyScalar(theme === 'forest' ? 1 : 1.016), size, 0.211)
+      habitat(k, theme, i)
+      placed = true
+    }
   }
   if (theme !== 'forest') return
   for (let i = 0; i < 66; i++) {

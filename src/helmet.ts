@@ -57,7 +57,7 @@ function glassDome() {
 
 // The ceramic shell returns into a recessed navy liner. There is no solid
 // sphere between the open rim and the portrait, including at oblique angles.
-export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
+export function fitHelmet(helmet: T.Group, trim: string, portrait: boolean) {
   const ivory = '#fff3db',
     navy = '#34496c'
   function section(profile: number[][], color: string, material: T.Material = satin) {
@@ -67,8 +67,9 @@ export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
       return [-Math.sin(u * tau) * p.x, Math.cos(u * tau) * p.y, p.z]
     })
     part(helmet, geo, color, [0, 0, 0], material)
+    return path
   }
-  section(
+  const shell = section(
     [
       [0, 0, -0.563],
       [0.25, 0.233, -0.521],
@@ -83,6 +84,28 @@ export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
     ],
     ivory,
   )
+  // Match the shell's longitudinal samples from the rear seam to the visor.
+  for (const [offset, width] of [
+    [0.115, 0.15],
+    [0.32, 0.058],
+  ]) {
+    const stripe = surface(4, 16, (u, v) => {
+      const p = shell.getPoint((11 + 16 * v) / 30)
+      const a = offset + width * u
+      return [-(p.x + 0.004) * Math.sin(a), (p.y + 0.004) * Math.cos(a), p.z]
+    })
+    part(helmet, stripe, trim, [0, 0, 0], satin)
+  }
+  // Shallow vents just ahead of each earpiece, tangent to the shell.
+  const vent = shell.getPoint(0.61)
+  for (const s of [-1, 1]) {
+    for (let j = 0; j < 3; j++) {
+      const a = 0.59 - j * 0.085
+      const slot = new T.CircleGeometry(1, 16).scale(0.035, 0.012, 1)
+      const center: XYZ = [s * (vent.x + 0.003) * Math.cos(a), (vent.y + 0.003) * Math.sin(a), vent.z]
+      part(helmet, slot, navy, center, satin).rotation.set(0, s * 1.29, s * a, 'ZYX')
+    }
+  }
   section(
     [
       [0.565, 0.515, 0.297],
@@ -114,18 +137,15 @@ export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
     egg(helmet, '#293857', [s * 0.392, -0.068, 0.122], [0.071, 0.15, 0.094])
     egg(helmet, '#74d3fc', [s * 0.425, -0.068, 0.191], [0.011, 0.071, 0.015], shine)
   }
-  const eyes = joint(helmet, 0, 0, 0.224)
-  egg(eyes, '#132742', [0, 0, -0.153], [0.431, 0.392, 0.153], matte)
+  const screen = joint(helmet, 0, 0, 0.224)
+  egg(screen, '#132742', [0, 0, -0.153], [0.431, 0.392, 0.153], matte)
+  // Keep only the two eye LEDs inside `eyes` (pivoted at eye level y=0.024) so blinking closes
+  // strictly the eyes without squashing the smile or dark face screen ("blinking the whole face").
+  const eyes = joint(screen, 0, 0.024, 0)
   for (const s of [-1, 1])
-    part(
-      eyes,
-      new RoundedBoxGeometry(0.061, 0.152, 0.047, 3, 0.023),
-      '#86ffff',
-      [0.156 * s, 0.024, 0],
-      shine,
-    )
+    part(eyes, new RoundedBoxGeometry(0.061, 0.152, 0.047, 3, 0.023), '#86ffff', [0.156 * s, 0, 0], shine)
   line(
-    eyes,
+    screen,
     '#86ffff',
     0.014,
     [
@@ -135,7 +155,8 @@ export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
     ],
     shine,
   )
-  if (avatarUrl && typeof document !== 'undefined') {
+  let face: T.Mesh<T.RingGeometry, T.MeshBasicMaterial> | undefined
+  if (portrait && typeof document !== 'undefined') {
     const geo = new T.RingGeometry(0, 1, 72, 22)
     const positions = geo.getAttribute('position')
     const colors = []
@@ -150,19 +171,31 @@ export function fitHelmet(helmet: T.Group, avatarUrl?: string) {
       colors.push(light, light, 0.97 * light + 0.03)
     }
     geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
-    const texture = new T.TextureLoader().load(avatarUrl, () => {
-      face.visible = true
-      eyes.visible = false
-    })
-    texture.colorSpace = T.SRGBColorSpace
-    const face = new T.Mesh(
-      geo,
-      new T.MeshBasicMaterial({ map: texture, vertexColors: true, alphaTest: 0.05 }),
-    )
+    face = new T.Mesh(geo, new T.MeshBasicMaterial({ vertexColors: true, alphaTest: 0.05 }))
     face.name = 'helmet-portrait'
     face.visible = false
     helmet.add(face)
   }
   helmet.add(glassDome())
-  return eyes
+  // Seats share the same visor between groups. A late image must never
+  // replace a new occupant's portrait or hide their fallback display.
+  function setPortrait(url?: string) {
+    const visor = face
+    if (!visor || !url) return
+    const texture = new T.TextureLoader().load(url, (loaded) => {
+      if (visor.material.map !== loaded) return
+      visor.visible = true
+      screen.visible = false
+    })
+    texture.colorSpace = T.SRGBColorSpace
+    visor.material.map = texture
+    visor.material.needsUpdate = true
+    return () => {
+      visor.visible = false
+      screen.visible = true
+      visor.material.map = null
+      texture.dispose()
+    }
+  }
+  return { eyes, setPortrait }
 }

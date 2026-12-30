@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import type { Regions } from './regions'
 
 export type Point = [number, number, number]
+export const ecoTag = { canopy: 1, crystal: 2, smoke: 3, door: 8 } as const
 type Finish = 'clay' | 'glass' | 'lamp' | 'shadow' | 'ceramic'
 const { PI, sqrt } = Math
 
@@ -21,11 +22,13 @@ class Batch {
   n: number[] = []
   c: number[] = []
   i: number[] = []
-  push(g: T.BufferGeometry, m: T.Matrix4, color: string) {
+  private tags?: [number, number, number][]
+  push(g: T.BufferGeometry, m: T.Matrix4, color: string, tag: number) {
     const pos = g.getAttribute('position'),
       normal = g.getAttribute('normal')
     const col = g.getAttribute('color')
     const base = this.p.length / 3
+    if (tag) (this.tags ??= []).push([base, base + pos.count, tag])
     const v = new T.Vector3(),
       n = new T.Vector3()
     const normalM = new T.Matrix3().getNormalMatrix(m),
@@ -36,8 +39,11 @@ class Batch {
       this.p.push(v.x, v.y, v.z)
       this.n.push(n.x, n.y, n.z)
       const shade = 0.82 + 0.18 * normal.getY(j)
-      this.c.push(c.r * shade, c.g * shade, c.b * (0.97 + 0.03 * shade))
-      if (col) this.c.push(col.getW(j))
+      const red = c.r * shade,
+        green = c.g * shade,
+        blue = c.b * (0.97 + 0.03 * shade)
+      if (col) this.c.push(red * col.getX(j), green * col.getY(j), blue * col.getZ(j), col.getW(j))
+      else this.c.push(red, green, blue)
     }
     if (g.index) for (let j = 0; j < g.index.count; j++) this.i.push(g.index.getX(j) + base)
     else for (let j = 0; j < pos.count; j++) this.i.push(base + j)
@@ -47,6 +53,12 @@ class Batch {
     g.setAttribute('position', new T.Float32BufferAttribute(this.p, 3))
     g.setAttribute('normal', new T.Float32BufferAttribute(this.n, 3))
     g.setAttribute('color', new T.Float32BufferAttribute(this.c, kind === 'shadow' ? 4 : 3))
+    if (this.tags) {
+      // Raw bytes survive the worker round trip without normalized attribute flags.
+      const tags = new Uint8Array(this.p.length / 3)
+      for (const [start, end, tag] of this.tags) tags.fill(tag, start, end)
+      g.setAttribute('ecoTag', new T.BufferAttribute(tags, 1))
+    }
     g.setIndex(this.i)
     const mat =
       kind === 'shadow' || kind === 'lamp'
@@ -81,7 +93,24 @@ export class Kit {
     const center = new T.Vector3().setFromMatrixPosition(this.frame).normalize()
     this.obstacles.push({ center, radius: radius * this.frame.getMaxScaleOnAxis() })
   }
+  blockAt(local: Point, radius: number) {
+    const center = new T.Vector3(...local).applyMatrix4(this.frame).normalize()
+    this.obstacles.push({ center, radius: radius * this.frame.getMaxScaleOnAxis() })
+  }
+  // Available local-unit radius at current frame before touching any existing obstacle.
+  clearRadius(margin = 0.006) {
+    const scale = this.frame.getMaxScaleOnAxis()
+    if (scale <= 1e-6) return 0
+    const center = new T.Vector3().setFromMatrixPosition(this.frame).normalize()
+    let room = Infinity
+    for (const ob of this.obstacles) {
+      const gap = center.distanceTo(ob.center) - ob.radius - margin
+      if (gap < room) room = gap
+    }
+    return room / scale
+  }
   batches = new Map<Finish, Batch>()
+  tag = 0
   frame = new T.Matrix4()
   close = false
   rnd: () => number
@@ -118,7 +147,7 @@ export class Kit {
     const m = new T.Matrix4().makeRotationFromEuler(new T.Euler(...r))
     m.scale(new T.Vector3(...scale)).setPosition(...p)
     if (!this.batches.has(kind)) this.batches.set(kind, new Batch())
-    this.batches.get(kind)!.push(g, m.premultiply(this.frame), color)
+    this.batches.get(kind)!.push(g, m.premultiply(this.frame), color, this.tag)
   }
   ball(c: string, p: Point, x: number, y = x, z = x, kind: Finish = 'clay', tilt = 0) {
     const sphere = this.close

@@ -51,9 +51,9 @@ export function terrainProbe(planet: T.Group, theme: Theme, empty: boolean) {
       const local = hit.copy(n).applyMatrix4(bridge)
       const x = local.x / local.y,
         z = local.z / local.y
-      if (Math.abs(x) < 0.225 && Math.abs(z) < 0.094) {
+      if (Math.abs(x) < 0.225 && Math.abs(z) < 0.134) {
         const deckHeight = (1.103 - 1.87 * x * x) / local.y
-        const falloff = 1 - T.MathUtils.smoothstep(Math.abs(z), 0.072, 0.094)
+        const falloff = 1 - T.MathUtils.smoothstep(Math.abs(z), 0.106, 0.134)
         r += Math.max(0, deckHeight - r) * falloff
       }
     }

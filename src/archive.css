@@ -221,7 +221,6 @@
   font-weight: 560;
 }
 .archive-actions,
-.archive-people,
 .archive-badges {
   display: flex;
   flex-wrap: wrap;
@@ -233,16 +232,14 @@
   font-size: 12px;
   color: #a6e8db;
 }
-.archive-badges button,
-.archive-people button {
+.archive-badges button {
   overflow-wrap: anywhere;
   min-width: 0;
 }
 .archive-actions {
   margin-top: 14px;
 }
-.archive-actions :is(a, button),
-.archive-people button {
+.archive-actions :is(a, button) {
   background: #6479cf32;
   border: 1px solid #9baeff52;
   border-radius: 999px;
@@ -256,16 +253,136 @@
   color: #202654;
   border-color: transparent;
 }
+.archive-actions .archive-enter {
+  color: var(--gold);
+  background: #ffce6c14;
+  border-color: #ffda855c;
+}
 .archive-people {
   margin-top: 12px;
+  scroll-margin-top: 12px;
   font-size: 12px;
   color: var(--dim);
 }
-.archive-people span {
-  flex-basis: 100%;
+.crew-lineup {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 8px;
 }
-.archive-people button {
-  color: #a7f1de;
+.crew-card {
+  --trim: #60e3d2;
+  min-width: 0;
+  text-align: center;
+}
+.crew-card > button:first-child {
+  width: 100%;
+  padding: 2px 2px 4px;
+  justify-content: flex-start;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 16px;
+  background: radial-gradient(ellipse at 50% 40%, #7590f838, transparent 68%);
+}
+.crew-card:nth-child(3n + 2) {
+  --trim: #ffb567;
+}
+.crew-card:nth-child(3n) {
+  --trim: #c9aeff;
+}
+.crew-suit {
+  width: clamp(62px, 9vh, 80px);
+  max-width: 100%;
+  color: var(--trim);
+}
+.crew-directory {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+.crew-directory input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 14px;
+  user-select: text;
+  border: 1px solid #9199ce63;
+  color: var(--ink);
+  background: #131937a1;
+  border-radius: 12px;
+}
+.crew-directory button,
+.crew-more,
+.crew-meet {
+  border-radius: 22px;
+  min-height: 29px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #9ce9f5;
+  background: #728adb29;
+}
+.crew-more {
+  margin: 6px 0;
+}
+.crew-meet {
+  margin-bottom: 4px;
+}
+.crew-meet:hover,
+.crew-more:hover,
+.crew-directory button:hover {
+  background: #627ac654;
+}
+.crew-name {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 9px;
+  background: #233265;
+  color: var(--ink);
+  border: 1px solid #839bdd6b;
+}
+.crew-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 850;
+}
+.crew-name svg {
+  color: var(--trim);
+}
+.crew-lineup small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.crew-lineup button:is(:hover, :focus-visible) .crew-name {
+  border-color: var(--trim);
+  background: #102549;
+}
+@media (prefers-reduced-motion: no-preference) {
+  main:not(.reduced) .crew-lineup button:is(:hover, :focus-visible) .crew-arm {
+    transform-origin: 68px 62px;
+    animation: crew-wave 1.2s ease-in-out;
+  }
+}
+@keyframes crew-wave {
+  24%,
+  56%,
+  84% {
+    transform: rotate(-83deg);
+  }
+  40%,
+  70% {
+    transform: rotate(-58deg);
+  }
+}
+@media (max-width: 1180px) {
+  .archive-actions:has(> :nth-child(4)) > * {
+    flex: 1 0 44%;
+  }
 }
 
 .archive-languages {

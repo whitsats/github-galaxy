@@ -1,7 +1,7 @@
 import * as T from 'three'
 import type { Theme } from './model'
 import type { Regions } from './regions'
-import { Kit } from './planetKit'
+import { ecoTag, Kit } from './planetKit'
 import { edge, surface } from './planets'
 const { sin, cos, PI } = Math
 
@@ -50,14 +50,61 @@ export function shadeCreases(group: T.Group) {
   }
 }
 
+// Positions already include each prop's placement on the globe. A continuous
+// wind field keeps leaves, snow and fruit together even across finish batches.
+const ecoVertex = `
+  #include <begin_vertex>
+  if (ecoTag == ${ecoTag.door}.0) {
+    transformed = (uDoor * vec4(position, 1.)).xyz;
+  } else if (uEcoMotion > 0. && ecoTag > 0.) {
+    if (ecoTag == ${ecoTag.canopy}.0) {
+      vec3 up = normalize(position);
+      vec3 wind = vec3(.95, .0, .3);
+      float wave = sin(1.55 * uStoryTime + dot(up, vec3(3., 1., 4.)));
+      float bend = .0045 * smoothstep(1.07, 1.43, length(position));
+      transformed += (wind - up * dot(wind, up)) * (wave * bend * uEcoMotion);
+    } else if (ecoTag == ${ecoTag.crystal}.0) {
+      float phase = dot(normal, vec3(4., 7., 3.)) + dot(position, vec3(2., 1., 3.));
+      float sheen = smoothstep(.90, 1., sin(1.34 * uStoryTime + phase));
+      vColor.rgb += vec3(.07, .10, .12) * (sheen * uEcoMotion);
+    } else {
+      float puff = ecoTag - ${ecoTag.smoke}.0;
+      float phase = 1.57 * uStoryTime - puff * .96;
+      float lift = .5 + .5 * sin(phase);
+      float drift = (.002 + .0035 * puff) * (1. + sin(phase - .72));
+      vec3 rise = normalize(position) * ((.010 + .008 * puff) * lift);
+      transformed += (rise - vec3(drift, 0., 0.) + normal * (.003 * lift)) * uEcoMotion;
+    }
+  }
+`
+
 // Standard materials still supply shadowing and specular highlights. Work in
 // object coordinates so grain, wind ripples and the banks rotate as one surface.
 export function finishTerrain(group: T.Group, theme: Theme) {
   const time = { value: 0 }
   group.userData.waterTime = time
+  const motion = { value: 0 }
+  group.userData.ecoMotion = motion
+  const door = { value: new T.Matrix4() }
+  group.userData.archiveDoor = door.value
   group.children.forEach((obj, i) => {
-    if (!(obj instanceof T.Mesh) || !obj.material.isMeshStandardMaterial) return
+    if (!(obj instanceof T.Mesh)) return
     const mat = obj.material as T.MeshStandardMaterial
+    if (obj.geometry.hasAttribute('ecoTag')) {
+      mat.customProgramCacheKey = () => 'eco-motion-v2'
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uStoryTime = time
+        shader.uniforms.uEcoMotion = motion
+        shader.uniforms.uDoor = door
+        shader.vertexShader =
+          'attribute float ecoTag; uniform float uStoryTime, uEcoMotion; uniform mat4 uDoor;\n' +
+          shader.vertexShader.replace('#include <begin_vertex>', ecoVertex)
+            .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+              if (ecoTag == ${ecoTag.door}.0) objectNormal = mat3(uDoor) * objectNormal;`)
+      }
+      return
+    }
+    if (!mat.isMeshStandardMaterial) return
     const water = theme === 'forest' ? i === 4 : theme === 'ice' && i === 0
     const cap = i < 2 && !water
     if (!water && !cap) return

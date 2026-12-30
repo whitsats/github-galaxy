@@ -6,6 +6,7 @@ import { Regions } from './regions'
 
 export function release(root: T.Object3D) {
   const materials = new Set<T.Material>()
+  const textures = new Set<T.Texture>()
   root.traverse((obj) => {
     if (obj instanceof T.Mesh || obj instanceof T.Points || obj instanceof T.Line) {
       obj.geometry.dispose()
@@ -14,11 +15,14 @@ export function release(root: T.Object3D) {
   })
   materials.forEach((m) => {
     if (m.userData.shared) return
-    for (const v of Object.values(m)) if (v instanceof T.Texture) v.dispose()
+    for (const v of Object.values(m)) if (v instanceof T.Texture && !v.userData.shared) textures.add(v)
     m.dispose()
   })
+  textures.forEach((texture) => texture.dispose())
 }
+let cachedGlow: T.CanvasTexture | null = null
 export function glowTexture() {
+  if (cachedGlow) return cachedGlow
   const c = document.createElement('canvas')
   c.width = c.height = 128
   const ctx = c.getContext('2d')!,
@@ -30,7 +34,10 @@ export function glowTexture() {
   g.addColorStop(1, '#ffffff00')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, 128, 128)
-  return new T.CanvasTexture(c)
+  const tex = new T.CanvasTexture(c)
+  tex.userData.shared = true
+  cachedGlow = tex
+  return tex
 }
 export const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z)
 export function at(base: T.Group, obj: T.Object3D, direction: T.Vector3, scale: number, r = 1) {

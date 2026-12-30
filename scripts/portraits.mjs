@@ -24,7 +24,11 @@ try {
   const root = new URL('../public/portraits/', import.meta.url)
   await mkdir(root, { recursive: true })
   for (const [file, url] of Object.entries(sheets)) {
-    await writeFile(new URL(file + '.webp', root), Buffer.from(url.split(',')[1], 'base64'))
+    if (file === '__bird_png__') {
+      await writeFile(new URL('../public/bird.png', import.meta.url), Buffer.from(url.split(',')[1], 'base64'))
+    } else {
+      await writeFile(new URL(file + '.webp', root), Buffer.from(url.split(',')[1], 'base64'))
+    }
   }
   console.log(Object.keys(sheets).length + ' portraits rendered')
 } finally {

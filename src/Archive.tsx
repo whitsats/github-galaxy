@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleDot,
+  DoorOpen,
   ExternalLink,
   Flag,
   GitCommitHorizontal,
@@ -21,7 +22,8 @@ import {
   UsersRound,
   X,
 } from 'lucide-react'
-import { contributors, loadOlderCommits } from './api'
+import { loadOlderCommits } from './api'
+import { sheetSize, groupSize, type Roster } from './useRoster'
 import { gateStates, gateState, riverSegments, sitesAt, slotForPull } from './streams'
 import { kinds, link, percent, validName, type EventKind, type Repo } from './model'
 import './archive.css'
@@ -33,6 +35,11 @@ type Props = {
   setTime: (t: number) => void
   onClose: () => void
   onTravel: (login: string) => void
+  onEnterRoom?: () => void
+  showCrew: boolean
+  crew: Roster
+  onShowCrew: (open: boolean) => void
+  onMeetCrew?: (index: number) => void
   onVisitGate?: (slot: number) => void
   onExpand: (next: Repo, selected: number) => void
   loading: boolean
@@ -88,27 +95,106 @@ function Languages({ repo }: { repo: Repo }) {
   )
 }
 
-function Story({ repo, login, onTravel }: Pick<Props, 'repo' | 'login' | 'onTravel'>) {
-  const [show, setShow] = useState(false)
-  const [people, setPeople] = useState(repo.isEmpty ? [] : repo.contributors)
-  const [fetching, setFetching] = useState(false)
+// A tiny second suit for the archive, without another WebGL canvas per visitor.
+function CrewSuit({ avatarUrl }: { avatarUrl?: string }) {
+  const id = useId()
   const [failed, setFailed] = useState(false)
+  const suit = 'url(#' + id + '-suit)'
+  return (
+    <svg className="crew-suit" viewBox="0 0 104 100" aria-hidden="true">
+      <defs>
+        <linearGradient id={id + '-suit'} x2="35%" y2="100%">
+          <stop stopColor="#fff" />
+          <stop offset=".55" stopColor="#fff2d5" />
+          <stop offset="1" stopColor="#b7bcdb" />
+        </linearGradient>
+        <clipPath id={id + '-visor'}>
+          <circle cx="52" cy="33" r="21.5" />
+        </clipPath>
+      </defs>
+      <ellipse cx="52" cy="94" rx="27" ry="4" fill="#080f30" opacity=".6" />
+      <rect x="32" y="55" width="40" height="23" rx="7" fill="currentColor" />
+      <path d="M43 75v13m18-13v13" stroke={suit} strokeWidth="14" />
+      <path d="M43 82h-1m19 0h1" stroke="currentColor" strokeWidth="12" strokeLinecap="round" />
+      <rect x="34" y="84" width="17" height="10" rx="4" fill="#43557b" />
+      <rect x="53" y="84" width="17" height="10" rx="4" fill="#43557b" />
+      <path d="M37 90h7m16 0h7" stroke="#cedcf7" strokeWidth="2" strokeLinecap="round" />
+      <rect x="36" y="52" width="32" height="27" rx="10" fill={suit} />
+      <rect x="42" y="63" width="20" height="11" rx="3" fill="#354263" />
+      <path
+        d="m48 66-3 2.5 3 2.5m8-5 3 2.5-3 2.5m-3-6-2 7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <g strokeLinecap="round">
+        <path d="M36 62 25 76" stroke={suit} strokeWidth="12" />
+        <path d="m29 71-2 3" stroke="currentColor" strokeWidth="13" />
+        <circle cx="24" cy="79" r="6.5" fill="#536a93" />
+        <g className="crew-arm">
+          <path d="m68 62 13 11" stroke={suit} strokeWidth="12" />
+          <path d="m76 69 3 2" stroke="currentColor" strokeWidth="13" />
+          <path d="m84 75 2 1m-1-1 3-4" stroke="#536a93" strokeWidth="8" />
+          <circle cx="85" cy="76" r="6.5" fill="#536a93" />
+        </g>
+      </g>
+      <path d="m76 28 4-17" stroke="#89a0bd" strokeWidth="2" />
+      <circle cx="80" cy="10" r="4" fill="#ffcb67" />
+      <circle cx="79" cy="9" r="1.4" fill="white" />
+      <rect x="16" y="24" width="72" height="18" rx="8" fill="currentColor" />
+      <circle cx="52" cy="32" r="29" fill={suit} />
+      <circle cx="52" cy="33" r="24" fill="#172747" stroke="currentColor" strokeWidth="3" />
+      {avatarUrl && !failed ? (
+        <image
+          href={avatarUrl}
+          x="30"
+          y="11"
+          width="44"
+          height="44"
+          preserveAspectRatio="xMidYMid slice"
+          clipPath={'url(#' + id + '-visor)'}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <path
+          d="M44 28v5m16-5v5m-12 6q4 5 8 0"
+          stroke="#80fff6"
+          strokeWidth="3"
+          strokeLinecap="round"
+          fill="none"
+        />
+      )}
+      <path
+        d="M35 30q2-12 15-15"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="3"
+        opacity=".4"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function Story({
+  repo,
+  login,
+  onTravel,
+  onEnterRoom,
+  showCrew: show,
+  crew,
+  onShowCrew,
+  onMeetCrew,
+}: Props) {
+  const first = crew.sheet * sheetSize
+  const people = crew.matches.slice(first, first + sheetSize)
+  const crewRef = useRef<HTMLDivElement>(null)
   const source = link(repo.url),
     demo = link(repo.homepageUrl)
   const parent = repo.parent?.split('/')[0]
-  async function togglePeople() {
-    setShow(!show)
-    if (show || people || fetching) return
-    setFailed(false)
-    setFetching(true)
-    try {
-      setPeople(await contributors(login, repo))
-    } catch {
-      setFailed(true)
-    } finally {
-      setFetching(false)
-    }
-  }
+  useEffect(() => {
+    if (show) crewRef.current?.scrollIntoView({ block: 'start' })
+  }, [show, crew.sheet, crew.all.length])
   return (
     <div className="archive-story">
       {(repo.isArchived || repo.isFork) && (
@@ -138,31 +224,100 @@ function Story({ repo, login, onTravel }: Pick<Props, 'repo' | 'login' | 'onTrav
             项目主页 <ExternalLink size={14} />
           </a>
         )}
-        <button aria-expanded={show} onClick={togglePeople}>
+        <button aria-expanded={show} onClick={() => onShowCrew(!show)}>
           <UsersRound size={16} />
           贡献者
           <ChevronDown size={13} />
         </button>
+        {onEnterRoom && (
+          <button className="archive-enter" onClick={onEnterRoom}>
+            <DoorOpen size={16} />
+            进屋漫游
+          </button>
+        )}
       </div>
       {show && (
-        <div className="archive-people" aria-live="polite">
-          {failed ? (
-            '暂时无法读取贡献者，收起后可重试。'
-          ) : !people ? (
-            '正在寻找同行者…'
-          ) : people.some(validName) ? (
+        <div ref={crewRef} className="archive-people" aria-live="polite">
+          {crew.status && <div role="status">{crew.status}</div>}
+          {(crew.more || crew.error) && (
+            <button className="crew-more" disabled={crew.busy} onClick={crew.fetchMore}>
+              {crew.error ? '重试' : '加载更多贡献者'}
+            </button>
+          )}
+          {crew.all.length > groupSize && (
+            <div className="crew-directory">
+              <input
+                type="search"
+                aria-label="查找贡献者"
+                value={crew.query}
+                onChange={(e) => crew.filter(e.target.value)}
+                placeholder={crew.more ? '在已加载名单中搜索' : '查找 GitHub 用户名'}
+              />
+              <span>
+                {crew.matches.length} 人{crew.more ? '+' : ''}
+              </span>
+              {crew.matches.length > sheetSize && (
+                <>
+                  <button
+                    aria-label="上一页贡献者"
+                    disabled={!first}
+                    onClick={() => crew.setSheet(crew.sheet - 1)}
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <span>
+                    {crew.sheet + 1} / {Math.ceil(crew.matches.length / sheetSize)}
+                  </span>
+                  <button
+                    aria-label="下一页贡献者"
+                    disabled={first + sheetSize >= crew.matches.length}
+                    onClick={() => crew.setSheet(crew.sheet + 1)}
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {people.length ? (
             <>
               <span>前往贡献者的宇宙</span>
-              {people.filter(validName).map((user) => (
-                <button key={user} onClick={() => onTravel(user)}>
-                  @{user}
-                  <ArrowUpRight size={14} />
-                </button>
-              ))}
+              <div className="crew-lineup">
+                {people.map((person) => {
+                  const { login, avatarUrl, contributions } = person
+                  return (
+                    <div key={login} className="crew-card">
+                      <button
+                        onClick={() => onTravel(login)}
+                        aria-label={'@' + login}
+                        title={'前往 @' + login + ' 的宇宙'}
+                      >
+                        <CrewSuit avatarUrl={avatarUrl} />
+                        <span className="crew-name">
+                          <b>@{login}</b>
+                          <ArrowUpRight size={13} />
+                        </span>
+                        {contributions != null && (
+                          <small>{contributions.toLocaleString('zh-CN')} 次贡献</small>
+                        )}
+                      </button>
+                      {onMeetCrew && crew.all.length > groupSize && (
+                        <button
+                          className="crew-meet"
+                          aria-label={'在室内见 @' + login}
+                          onClick={() => onMeetCrew(Math.floor(crew.all.indexOf(person) / groupSize))}
+                        >
+                          在屋里见
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </>
-          ) : (
-            '暂未找到其他公开贡献者。'
-          )}
+          ) : crew.searching ? (
+            '已加载的名单中未找到该用户。'
+          ) : null}
         </div>
       )}
       <Languages repo={repo} />

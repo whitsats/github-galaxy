@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+} from 'react'
 import {
   Check,
   ChevronLeft,
@@ -9,19 +18,36 @@ import {
   LocateFixed,
   Minus,
   Orbit,
+  Pause,
+  Play,
   Plus,
   X,
 } from 'lucide-react'
 import { percent, seedOf, themeOf, planetScale, type Repo, type Universe } from './model'
 import { miniature } from './portrait'
-import Nebula from './Nebula'
+import { sound } from './sound'
+import { GalaxyRenderer, type TrailNode } from './Nebula'
+import {
+  CRUISE_SPIN_RATE,
+  DEFAULT_DIST,
+  DEFAULT_ELEV,
+  DEFAULT_ROLL,
+  MAX_ELEV,
+  MIN_ELEV,
+  clamp,
+  fitGalaxyMetrics,
+  projectGalaxy,
+  type GalaxyCamera,
+} from './galaxy3d'
 import './atlas.css'
 
 type Props = {
   forming: boolean
+  closing?: boolean
+  origin?: { x: number; y: number }
   universe: Universe
   current: Repo
-  onChoose: (repo: Repo) => void
+  onChoose: (repo: Repo, origin?: { x: number; y: number }) => void
   onClose: () => void
   onList: () => void
   seen: string[]
@@ -33,7 +59,6 @@ type View = Point & { zoom: number }
 const home: View = { x: 0, y: 0, zoom: 1 }
 const day = 86400000
 const iso = (t: number) => new Date(t * day).toISOString().slice(0, 10)
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
 
 // Add planets along a spiral in creation order. Advance farther across quiet
 // periods. Each new position depends only on the older stars, never the filter.
@@ -69,30 +94,10 @@ function spiral(repos: Repo[]) {
   })
 }
 
-function trail(points: Point[]) {
-  if (!points.length) return ''
-  let path = 'M' + points[0].x + ' ' + points[0].y
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1],
-      b = points[i],
-      before = points[i - 2] || a,
-      after = points[i + 1] || b
-    path +=
-      ' C' +
-      [
-        a.x + (b.x - before.x) / 6,
-        a.y + (b.y - before.y) / 6,
-        b.x - (after.x - a.x) / 6,
-        b.y - (after.y - a.y) / 6,
-        b.x,
-        b.y,
-      ].join(' ')
-  }
-  return path
-}
-
 export default function Atlas({
   forming,
+  closing = false,
+  origin,
   universe,
   current,
   onChoose,
@@ -108,59 +113,314 @@ export default function Atlas({
   const now = Math.max(Math.floor(Date.now() / day), dates.at(-1) ?? 0)
   const start = dates[0] ?? now
   const [date, setDate] = useState(now)
+  const [playing, setPlaying] = useState(false)
   const [view, setView] = useState(home)
-  const [size, setSize] = useState({ w: 1, h: 1 })
+  const [size, setSize] = useState({ w: 1, h: 1, fullW: 1, fullH: 1, offX: 0, offY: 0 })
+  const sectionRef = useRef<HTMLElement>(null)
   const box = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const rendererRef = useRef<GalaxyRenderer | null>(null)
   const close = useRef<HTMLButtonElement>(null)
+  const listButton = useRef<HTMLButtonElement>(null)
+  const nowButton = useRef<HTMLButtonElement>(null)
+  const selectedYear = useRef<HTMLButtonElement>(null)
+  const worldEls = useRef(new Map<string, HTMLButtonElement>()).current
+  const hoveredUrl = useRef<string | null>(null)
   const pointers = useRef(new Map<number, Point>()).current
-  const drag = useRef({ moved: false, origin: { x: 0, y: 0 } })
+  const drag = useRef({
+    moved: false,
+    mode: 'orbit' as 'orbit' | 'pan',
+    origin: { x: 0, y: 0 },
+  })
+  const camState = useRef({
+    spin: 0,
+    spinVel: 0,
+    elev: DEFAULT_ELEV,
+    targetElev: DEFAULT_ELEV,
+    hoverSlow: 1,
+    activeDrag: false,
+  })
+
   useEffect(() => {
     if (forming) return
     const prior = document.activeElement
     close.current?.focus({ preventScroll: true })
     return () => {
-      if (prior instanceof HTMLElement && prior.isConnected) prior.focus({ preventScroll: true })
+      if (document.activeElement === document.body && prior instanceof HTMLElement && prior.isConnected) {
+        prior.focus({ preventScroll: true })
+      }
     }
   }, [forming])
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      const { width: w, height: h } = entry.contentRect
-      setSize({ w, h })
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const f = box.current
+      const s = sectionRef.current
+      if (!f || !s) return
+      // Use layout metrics (offsetWidth/Height/Left/Top), NOT getBoundingClientRect(),
+      // so CSS enter/exit scale() animations never skew canvas-vs-DOM planet alignment.
+      const next = {
+        w: f.offsetWidth,
+        h: f.offsetHeight,
+        fullW: s.offsetWidth,
+        fullH: s.offsetHeight,
+        offX: f.offsetLeft,
+        offY: f.offsetTop,
+      }
+      setSize((prev) =>
+        prev.w === next.w &&
+        prev.h === next.h &&
+        prev.fullW === next.fullW &&
+        prev.fullH === next.fullH &&
+        prev.offX === next.offX &&
+        prev.offY === next.offY
+          ? prev
+          : next,
+      )
       setView(home)
-    })
+    }
+    const observer = new ResizeObserver(measure)
     observer.observe(box.current!)
+    observer.observe(sectionRef.current!)
+    measure()
     return () => observer.disconnect()
   }, [])
 
-  const { w, h } = size
-  const { planets, dx, dy, path } = useMemo(() => {
-    const xs = points.map((p) => p.x),
-      ys = points.map((p) => p.y)
-    const left = Math.min(...xs),
-      top = Math.min(...ys)
-    const cols = Math.max(...xs) - left,
-      rows = Math.max(...ys) - top
-    const dx = w / (cols + 1.25),
-      dy = h / (rows + 1.72)
+  const { w, h, fullW, fullH, offX, offY } = size
+  const loginSeed = useMemo(() => seedOf(universe.login), [universe.login])
+  // Freeze displayed highlight URL while closing so clicking a planet never hops its elevation/size mid-fade.
+  const stableUrlRef = useRef(current.url)
+  if (!closing) stableUrlRef.current = current.url
+  const displayUrl = stableUrlRef.current
+
+  const { planets, maxR, trailNodes } = useMemo(() => {
+    const xs = points.map((p) => p.x)
+    const ys = points.map((p) => p.y)
+    const cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0
+    const cy = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0
+    const maxR = Math.max(0.8, ...points.map((p) => Math.hypot(p.x - cx, p.y - cy)))
     const planets = points
       .filter((p) => p.date <= date)
-      .map((p) => ({
-        ...p,
-        x: w / 2 + (p.x - left - cols / 2) * dx * view.zoom,
-        y: h / 2 + (p.y - top - rows / 2) * dy * view.zoom,
-      }))
-    return { planets, dx: dx * view.zoom, dy: dy * view.zoom, path: trail(planets) }
-  }, [points, w, h, date, view.zoom])
-  const diameter = Math.max(8, Math.min(118, dy * 0.9, dx * 0.95))
-  const labelWidth = Math.min(dx * 0.97, 170)
-  const compact = labelWidth < 95 && dy > 72
-  const hideNames = labelWidth < 48 || dy < 51
+      .map((p) => {
+        const gx = (p.x - cx) / maxR
+        const gz = (p.y - cy) / maxR
+        const gy = (((p.seed % 31) - 15) / 15) * 0.052 + (p.repo.url === displayUrl ? 0.026 : 0)
+        const scale = Math.pow(planetScale(p.repo), 0.72) * (p.repo.url === displayUrl ? 1.1 : 1)
+        return { ...p, gx, gy, gz, scale }
+      })
+    const trailNodes: TrailNode[] = planets.map((p) => [p.gx, p.gy, p.gz] as const)
+    return { planets, maxR, trailNodes }
+  }, [points, date, displayUrl])
+
+  const metrics = useMemo(() => fitGalaxyMetrics(w, h, DEFAULT_ELEV), [w, h])
+  const unit = (metrics.radius * view.zoom) / (maxR + 0.25)
+  const diameter = clamp(unit * 0.48, 12, 62)
+  const labelWidth = clamp(unit * 0.98, 58, 162)
+  const compact = labelWidth < 94 && unit > 64
+  const hideNames = unit < 50
+  // The first layout pass only measures the field. Don't build every button at 1 × 1.
+  const visiblePlanets = w > 1 && h > 1 ? planets : []
+
+  // Keep latest render parameters in a ref so the 60fps loop never tears down on zoom/pan.
+  const liveRef = useRef({
+    diameter,
+    w,
+    h,
+    fullW,
+    fullH,
+    offX,
+    offY,
+    metrics,
+    view,
+    planets,
+    trailNodes,
+    loginSeed,
+    currentUrl: displayUrl,
+    reduce,
+    forming,
+  })
+  liveRef.current = {
+    diameter,
+    w,
+    h,
+    fullW,
+    fullH,
+    offX,
+    offY,
+    metrics,
+    view,
+    planets,
+    trailNodes,
+    loginSeed,
+    currentUrl: displayUrl,
+    reduce,
+    forming,
+  }
+
+  const buildCam = useCallback((): GalaxyCamera => {
+    const { w: cw, h: ch, metrics: m, view: v } = liveRef.current
+    const cs = camState.current
+    // Keep base scale stable near default/edge-on tilt, and gently fit inside viewport when tilted toward top-down.
+    const elevFit = cs.elev > DEFAULT_ELEV ? fitGalaxyMetrics(cw, ch, cs.elev) : m
+    const radius = Math.min(m.radius, elevFit.radius) * v.zoom
+    const cyBase = cs.elev > DEFAULT_ELEV ? elevFit.cy : m.cy
+    return {
+      spin: cs.spin,
+      elev: cs.elev,
+      roll: DEFAULT_ROLL,
+      dist: DEFAULT_DIST,
+      cx: m.cx + v.x,
+      cy: cyBase + v.y,
+      radius,
+    }
+  }, [])
+
+  const paintFrame = useCallback(
+    (nowMs: number, dt: number) => {
+      const {
+        w: cw,
+        h: ch,
+        fullW: fw,
+        fullH: fh,
+        offX: ox,
+        offY: oy,
+        planets: list,
+        trailNodes: trail,
+        loginSeed: seed,
+        currentUrl,
+        reduce: still,
+      } = liveRef.current
+      if (cw < 4 || ch < 4 || fw < 4 || fh < 4) return
+      const cs = camState.current
+
+      if (dt > 0) {
+        const paused = hoveredUrl.current !== null || cs.activeDrag
+        const targetSlow = paused ? 0 : 1
+        cs.hoverSlow += (targetSlow - cs.hoverSlow) * Math.min(1, dt * 8)
+
+        if (!cs.activeDrag) {
+          if (!still) {
+            const rate = liveRef.current.forming ? CRUISE_SPIN_RATE * 2.4 : CRUISE_SPIN_RATE
+            cs.spin += (rate * cs.hoverSlow + cs.spinVel) * dt
+          } else if (Math.abs(cs.spinVel) > 0.0005) {
+            cs.spin += cs.spinVel * dt
+          }
+          cs.spinVel *= Math.exp(-dt * 4.2)
+          if (Math.abs(cs.spinVel) < 0.0002) cs.spinVel = 0
+        }
+        cs.elev += (cs.targetElev - cs.elev) * Math.min(1, dt * 10)
+      }
+
+      const cam = buildCam()
+      const canvas = canvasRef.current
+      if (canvas) {
+        if (!rendererRef.current) rendererRef.current = new GalaxyRenderer(canvas)
+        rendererRef.current.resize(fw, fh, seed)
+        // Offset full-bleed canvas origin by field offset so nebula, 3D trail, and planets align to 0px.
+        const canvasCam: GalaxyCamera = { ...cam, cx: cam.cx + ox, cy: cam.cy + oy }
+        rendererRef.current.draw(canvasCam, seed, trail, still ? 0 : nowMs * 0.001)
+      }
+
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i]
+        const el = worldEls.get(p.repo.url)
+        if (!el) continue
+        const pr = projectGalaxy(p.gx, p.gy, p.gz, cam, 1)
+        const pScale = clamp(pr.persp, 0.68, 1.38)
+        const isHovered = hoveredUrl.current === p.repo.url
+        const isChosen = p.repo.url === currentUrl
+        rendererRef.current?.drawHalo(
+          pr.x + ox,
+          pr.y + oy,
+          liveRef.current.diameter * p.scale * pScale,
+          isChosen ? 'current' : p.theme,
+        )
+
+        el.style.transform =
+          'translate3d(' +
+          pr.x.toFixed(2) +
+          'px,' +
+          pr.y.toFixed(2) +
+          'px,0) translate(-50%,-50%) scale(' +
+          pScale.toFixed(4) +
+          ')'
+        // Depth occupies 200–800. Keep the selected label readable below the hovered tooltip.
+        el.style.zIndex = isHovered ? '900' : isChosen ? '850' : String(Math.round(500 + pr.depth * 300))
+        el.style.opacity =
+          isHovered || isChosen ? '1' : clamp(0.74 + (pr.depth + 1) * 0.15, 0.72, 1).toFixed(3)
+
+        const flipUp = pr.y > Math.max(ch / 2, ch - 132) ? '1' : '0'
+        if (el.dataset.flip !== flipUp) el.dataset.flip = flipUp
+        const edge = pr.x < 112 ? 'l' : pr.x > cw - 112 ? 'r' : ''
+        if (el.dataset.edge !== edge) el.dataset.edge = edge
+      }
+    },
+    [buildCam, worldEls],
+  )
+
+  // Synchronously position all planets on layout/data changes so frame 0 never flashes at (0,0).
+  useLayoutEffect(() => {
+    if (closing) return
+    if (hoveredUrl.current && !worldEls.has(hoveredUrl.current)) hoveredUrl.current = null
+    paintFrame(performance.now(), 0)
+  }, [paintFrame, closing, w, h, fullW, fullH, offX, offY, view, planets, loginSeed, displayUrl, reduce, forming, worldEls])
+
+  // Layout has already drawn the first frame. Let it reach the screen before rotating.
+  useEffect(() => {
+    if (closing || reduce) return
+    let raf = 0
+    let last: number | undefined
+    const step = (nowMs: number) => {
+      if (last !== undefined) paintFrame(nowMs, clamp((nowMs - last) * 0.001, 0, 0.05))
+      last = nowMs
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [closing, reduce, paintFrame])
+
   const previous = dates.filter((d) => d < date).at(-1),
     next = dates.find((d) => d > date)
+  const resetCamera = () => {
+    setView(home)
+    camState.current.spin = 0
+    camState.current.targetElev = DEFAULT_ELEV
+    camState.current.spinVel = 0
+    if (reduce) {
+      camState.current.elev = DEFAULT_ELEV
+      paintFrame(performance.now(), 0)
+    }
+  }
   const jump = (d: number) => {
+    setPlaying(false)
     setDate(d)
     setView(home)
   }
+  const togglePlay = () => {
+    if (dates.length < 2) return
+    if (playing) {
+      setPlaying(false)
+      return
+    }
+    if (date >= dates[dates.length - 1]) setDate(dates[0])
+    setPlaying(true)
+  }
+  useEffect(() => {
+    if (!playing || forming) return
+    const stepMs = clamp(Math.round(7200 / Math.max(4, dates.length)), 180, 620)
+    const id = window.setInterval(() => {
+      setDate((cur) => {
+        const nextDate = dates.find((d) => d > cur)
+        if (nextDate == null) {
+          setPlaying(false)
+          return now
+        }
+        sound.playStarBorn()
+        return nextDate
+      })
+    }, stepMs)
+    return () => window.clearInterval(id)
+  }, [playing, forming, dates, now])
   const bounded = (v: View) => ({
     zoom: v.zoom,
     x: clamp(v.x, (-w * v.zoom) / 2, (w * v.zoom) / 2),
@@ -168,23 +428,29 @@ export default function Atlas({
   })
   const zoomAt = (factor: number, x = w / 2, y = h / 2) =>
     setView((old) => {
-      const zoom = clamp(old.zoom * factor, 0.7, 8),
+      const zoom = clamp(old.zoom * factor, 0.65, 7),
         ratio = zoom / old.zoom
       return bounded({
         zoom,
-        x: old.x * ratio + (x - w / 2) * (1 - ratio),
-        y: old.y * ratio + (y - h / 2) * (1 - ratio),
+        x: old.x * ratio + (x - metrics.cx) * (1 - ratio),
+        y: old.y * ratio + (y - metrics.cy) * (1 - ratio),
       })
     })
+
   function down(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0) return
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return
     const p = { x: e.clientX, y: e.clientY }
-    if (!pointers.size) drag.current = { origin: p, moved: false }
-    else drag.current.moved = true
+    if (!pointers.size) {
+      const panMode = e.button !== 0 || e.shiftKey
+      drag.current = { origin: p, moved: false, mode: panMode ? 'pan' : 'orbit' }
+    } else {
+      drag.current.moved = true
+    }
     pointers.set(e.pointerId, p)
     const capture = (e.target as Element).closest('button') || e.currentTarget
     capture.setPointerCapture(e.pointerId)
   }
+
   function move(e: PointerEvent<HTMLDivElement>) {
     const old = pointers.get(e.pointerId)
     if (!old) return
@@ -195,7 +461,20 @@ export default function Atlas({
     drag.current.moved = true
     pointers.set(e.pointerId, { x, y })
     if (pointers.size === 1) {
-      setView((v) => bounded({ ...v, x: v.x + x - old.x, y: v.y + y - old.y }))
+      const dx = x - old.x
+      const dy = y - old.y
+      if (drag.current.mode === 'pan') {
+        setView((v) => bounded({ ...v, x: v.x + dx, y: v.y + dy }))
+      } else {
+        const cs = camState.current
+        cs.activeDrag = true
+        const dSpin = dx * 0.0046
+        cs.spin += dSpin
+        cs.spinVel = reduce ? 0 : clamp(dSpin * 28, -2.2, 2.2)
+        cs.targetElev = clamp(cs.targetElev + dy * 0.0042, MIN_ELEV, MAX_ELEV)
+        cs.elev = cs.targetElev
+        if (reduce) paintFrame(performance.now(), 0)
+      }
     } else if (pointers.size === 2) {
       const other = [...pointers].find(([id]) => id !== e.pointerId)![1]
       const distance = Math.max(1, Math.hypot(other.x - old.x, other.y - old.y))
@@ -207,23 +486,50 @@ export default function Atlas({
       )
     }
   }
+
+  function up(e: PointerEvent<HTMLDivElement>) {
+    pointers.delete(e.pointerId)
+    if (!pointers.size) {
+      camState.current.activeDrag = false
+    }
+  }
+
   const visibleYear = iso(date).slice(0, 4)
   const dateText = iso(date).replaceAll('-', '.')
+  useLayoutEffect(() => {
+    if (forming || closing) return
+    selectedYear.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [visibleYear, fullW, fullH, forming, closing])
+
+  void origin
+
   return (
     <section
-      className={'atlas' + (reduce ? ' atlas-still' : '')}
-      inert={forming}
-      aria-hidden={forming}
+      ref={sectionRef}
+      className={'atlas' + (reduce ? ' atlas-still' : '') + (closing ? ' atlas-closing' : '')}
+      inert={forming || closing}
+      aria-hidden={forming || closing}
       role="dialog"
+      aria-modal="true"
       aria-label="时间星图"
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation()
+        if (e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.key === 'Tab') {
+          const first = listButton.current
+          const last = nowButton.current
+          if (e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault()
+            ;(e.shiftKey ? last : first)?.focus({ preventScroll: true })
+          }
+          return
+        }
         if (e.key === 'Escape') onClose()
         if (e.key === '+' || e.key === '=') zoomAt(1.25)
         if (e.key === '-') zoomAt(0.8)
-        if (e.key === '0') setView(home)
+        if (e.key === '0') resetCamera()
         if (!(e.target instanceof HTMLInputElement) && e.key.startsWith('Arrow')) {
           e.preventDefault()
           const x = Number(e.key === 'ArrowLeft') - Number(e.key === 'ArrowRight')
@@ -232,15 +538,20 @@ export default function Atlas({
         }
       }}
     >
+      <canvas ref={canvasRef} className="atlas-galaxy" aria-hidden="true" />
       <div className="atlas-top">
         <Orbit size={34} />
         <div className="atlas-title">
           <h2>时间星图</h2>
-          <span>
-            @{universe.login} · {planets.length} / {points.length} 颗星球
-          </span>
+          <div className="atlas-meta">
+            <span className="atlas-owner" title={'@' + universe.login}>
+              @{universe.login}
+            </span>
+            <span>· {planets.length} / {points.length} 颗星球</span>
+            <span className="atlas-guide">· 拖拽旋转 3D 星系</span>
+          </div>
         </div>
-        <button className="atlas-list" onClick={onList}>
+        <button className="atlas-list" ref={listButton} onClick={onList}>
           <ListFilter size={18} />
           仓库列表
         </button>
@@ -252,136 +563,124 @@ export default function Atlas({
       <div
         ref={box}
         className="atlas-field"
+        style={{ transformOrigin: `${fullW / 2 - offX}px ${fullH / 2 - offY}px` }}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={down}
         onPointerMove={move}
-        onPointerUp={(e) => pointers.delete(e.pointerId)}
-        onPointerCancel={(e) => pointers.delete(e.pointerId)}
-        onLostPointerCapture={(e) => pointers.delete(e.pointerId)}
+        onPointerUp={up}
+        onPointerCancel={up}
+        onLostPointerCapture={up}
         onWheel={(e) => {
           const rect = e.currentTarget.getBoundingClientRect()
-          zoomAt(Math.exp(-clamp(e.deltaY, -100, 100) * 0.002), e.clientX - rect.left, e.clientY - rect.top)
+          zoomAt(
+            Math.exp(-clamp(e.deltaY, -100, 100) * 0.002),
+            e.clientX - rect.left,
+            e.clientY - rect.top,
+          )
         }}
       >
-        <div className="atlas-plane" style={{ transform: 'translate(' + view.x + 'px,' + view.y + 'px)' }}>
-          <Nebula width={w} height={h} seed={seedOf(universe.login)} zoom={view.zoom} />
-        </div>
         <div className="atlas-clip">
-          <div
-            className="atlas-plane"
-            style={{ transform: 'translate(' + view.x + 'px,' + view.y + 'px)' }}
-          >
-            <svg className="atlas-path" aria-hidden="true">
-              <path
-                d={path}
-                stroke="#a89dff"
-                strokeWidth="8"
-                opacity=".33"
-                style={{ filter: 'blur(7px)' }}
-              />
-              <path d={path} stroke="#cbbefe" strokeWidth="1" opacity=".23" />
-              <path
-                d={path}
-                stroke="#dedaff"
-                strokeWidth="2"
-                opacity=".65"
-                strokeDasharray="1 9"
-                strokeLinecap="round"
-              />
-            </svg>
-            {planets.map(({ repo, x, y, seed, theme }) => {
-              const src = miniature(repo, universe.snapshot)
-              const info = repo.languages
-                .slice(0, 3)
-                .map((l) => l.name + (repo.bytes ? ' ' + percent(l.size / repo.bytes) : ''))
-                .join(' · ')
-              const chosen = current.url === repo.url
-              const isSaved = stars.includes(repo.url),
-                visited = seen.includes(repo.url)
-              const name =
-                repo.name +
-                ' · ' +
-                repo.createdAt.slice(0, 10) +
-                (info ? ' · ' + info : '') +
-                (repo.isFork ? ' · Fork' : '') +
-                (isSaved ? ' · 已收藏' : '') +
-                (visited ? ' · 已到访' : '')
-              const d = diameter * Math.pow(planetScale(repo), 0.75) * (chosen ? 1.08 : 1)
-              return (
-                <button
-                  key={repo.url}
-                  className={
-                    'atlas-world atlas-' +
-                    theme +
-                    (compact ? ' atlas-wrap' : '') +
-                    (hideNames ? ' atlas-dot' : '')
+          {visiblePlanets.map(({ repo, gx, gy, gz, seed, scale }) => {
+            const src = miniature(repo, universe.snapshot)
+            const info = repo.languages
+              .slice(0, 3)
+              .map((l) => l.name + (repo.bytes ? ' ' + percent(l.size / repo.bytes) : ''))
+              .join(' · ')
+            const chosen = displayUrl === repo.url
+            const isSaved = stars.includes(repo.url),
+              visited = seen.includes(repo.url)
+            const name =
+              repo.name +
+              ' · ' +
+              repo.createdAt.slice(0, 10) +
+              (info ? ' · ' + info : '') +
+              (repo.isFork ? ' · Fork' : '') +
+              (isSaved ? ' · 已收藏' : '') +
+              (visited ? ' · 已到访' : '')
+            const d = diameter * scale
+            return (
+              <button
+                key={repo.url}
+                ref={(el) => {
+                  if (el) worldEls.set(repo.url, el)
+                  else worldEls.delete(repo.url)
+                }}
+                className={
+                  'atlas-world' +
+                  (compact ? ' atlas-wrap' : '') +
+                  (hideNames ? ' atlas-dot' : '') +
+                  (playing ? ' atlas-born' : '')
+                }
+                aria-label={name}
+                aria-current={chosen ? 'true' : undefined}
+                style={
+                  {
+                    width: hideNames ? Math.max(24, d) : labelWidth,
+                    '--d': d + 'px',
+                    '--angle': (seed % 23) - 11 + 'deg',
+                    '--stagger': -(seed % 3500) + 'ms',
+                  } as CSSProperties
+                }
+                onPointerEnter={() => {
+                  hoveredUrl.current = repo.url
+                }}
+                onPointerLeave={() => {
+                  if (hoveredUrl.current === repo.url) hoveredUrl.current = null
+                }}
+                onFocus={(e) => {
+                  hoveredUrl.current = repo.url
+                  if (e.currentTarget.matches(':focus-visible')) {
+                    const pr = projectGalaxy(gx, gy, gz, buildCam(), 1)
+                    if (pr.x < 32 || pr.y < 32 || pr.x > w - 32 || pr.y > h - 50) {
+                      setView((v) => bounded({ ...v, x: v.x + (w / 2 - pr.x), y: v.y + (h / 2 - pr.y) }))
+                    }
                   }
-                  aria-label={name}
-                  aria-current={chosen ? 'true' : undefined}
-                  style={
-                    {
-                      left: x,
-                      top: y,
-                      width: labelWidth,
-                      '--d': d + 'px',
-                      '--angle': (seed % 23) - 11 + 'deg',
-                      '--hue': (seed % 21) - 10 + 'deg',
-                      '--stagger': -(seed % 3500) + 'ms',
-                    } as CSSProperties
+                }}
+                onBlur={() => {
+                  if (hoveredUrl.current === repo.url) hoveredUrl.current = null
+                }}
+                onClick={(e) => {
+                  if (!e.detail || !drag.current.moved) {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    onChoose(repo, {
+                      x: rect.left + rect.width * 0.5,
+                      y: rect.top + rect.height * 0.5,
+                    })
                   }
-                  onFocus={(e) => {
-                    if (
-                      e.currentTarget.matches(':focus-visible') &&
-                      (x + view.x < dx * 0.2 ||
-                        y + view.y < dy * 0.3 ||
-                        x + view.x > w - 32 ||
-                        y + view.y > h - 50)
-                    )
-                      setView((v) => ({ ...v, x: w / 2 - x, y: h / 2 - y }))
-                  }}
-                  onClick={(e) => {
-                    if (!e.detail || !drag.current.moved) onChoose(repo)
-                  }}
-                >
-                  <span className="atlas-body">
-                    <img className="atlas-orb" draggable={false} alt="" src={src} />
-                    {repo.isFork && !universe.snapshot && !src.startsWith('data:') && (
-                      <i className="atlas-ring" />
-                    )}
-                    {isSaved ? (
-                      <Heart fill="currentColor" />
-                    ) : repo.isFork ? (
-                      <GitFork />
-                    ) : visited ? (
-                      <Check />
-                    ) : null}
-                  </span>
-                  <span className="atlas-name">{repo.name}</span>
-                  <span
-                    className="atlas-caption"
-                    aria-hidden
-                    style={{
-                      top: y + view.y > h - 136 ? 'auto' : undefined,
-                      bottom: y + view.y > h - 136 ? 'calc(100% + 10px)' : undefined,
-                      translate: clamp(x + view.x, 105, w - 105) - (x + view.x) + 'px',
-                    }}
-                  >
-                    {repo.name}
-                    <small>{repo.createdAt.slice(0, 10)}</small>
-                    {info && <small>{info}</small>}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
+                }}
+              >
+                <span className="atlas-body">
+                  <img className="atlas-orb" draggable={false} alt="" src={src} />
+                  {repo.isFork && !universe.snapshot && !src.startsWith('data:') && (
+                    <i className="atlas-ring" />
+                  )}
+                  {isSaved ? (
+                    <Heart fill="currentColor" />
+                  ) : repo.isFork ? (
+                    <GitFork />
+                  ) : visited ? (
+                    <Check />
+                  ) : null}
+                </span>
+                <span className="atlas-name">{repo.name}</span>
+                <span className="atlas-caption" aria-hidden>
+                  {repo.name}
+                  <small>{repo.createdAt.slice(0, 10)}</small>
+                  {info && <small>{info}</small>}
+                </span>
+              </button>
+            )
+          })}
         </div>
       </div>
 
       <div className="atlas-bottom">
         <div className="atlas-tools">
-          <div className="atlas-years" aria-label="按年份查看">
+          <div className="atlas-years" role="group" aria-label="按年份查看">
             {years.map((year) => (
               <button
                 key={year}
+                ref={year === visibleYear ? selectedYear : undefined}
                 aria-pressed={year === visibleYear}
                 onClick={() => jump(Math.min(now, Date.parse(year + '-12-31') / day))}
               >
@@ -390,14 +689,14 @@ export default function Atlas({
             ))}
           </div>
           <div className="atlas-zoom">
-            <button aria-label="缩小星图" onClick={() => zoomAt(0.8)} disabled={view.zoom <= 0.7}>
+            <button aria-label="缩小星图" onClick={() => zoomAt(0.8)} disabled={view.zoom <= 0.65}>
               <Minus size={17} />
             </button>
-            <button aria-label="重置星图" title="重置星图" onClick={() => setView(home)}>
+            <button aria-label="重置星图" title="重置星图与视角" onClick={resetCamera}>
               <LocateFixed size={17} />
               {Math.round(view.zoom * 100)}%
             </button>
-            <button aria-label="放大星图" onClick={() => zoomAt(1.25)} disabled={view.zoom >= 8}>
+            <button aria-label="放大星图" onClick={() => zoomAt(1.25)} disabled={view.zoom >= 7}>
               <Plus size={17} />
             </button>
           </div>
@@ -407,6 +706,15 @@ export default function Atlas({
             <small>仓库创建时间</small>
             <strong>{dateText}</strong>
           </div>
+          <button
+            className={'atlas-play' + (playing ? ' playing' : '')}
+            aria-label={playing ? '暂停时间轴回放' : '播放宇宙演化'}
+            title={playing ? '暂停演化回放' : '按创建时间自动点亮星球'}
+            disabled={dates.length < 2}
+            onClick={togglePlay}
+          >
+            {playing ? <Pause size={16} /> : <Play size={16} fill="currentColor" />}
+          </button>
           <button
             aria-label="上一个创建日期"
             disabled={previous == null}
@@ -431,7 +739,7 @@ export default function Atlas({
           >
             <ChevronRight size={19} />
           </button>
-          <button className="atlas-now" onClick={() => jump(now)}>
+          <button className="atlas-now" ref={nowButton} onClick={() => jump(now)}>
             回到现在
           </button>
         </div>

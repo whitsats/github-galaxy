@@ -5,6 +5,7 @@ import { terrainProbe } from './footing'
 import { edge, surface, riverWidth } from './planets'
 import { Kit } from './planetKit'
 import { release, v } from './galaxy'
+import { allObstacles } from './sites'
 import type { Theme } from './model'
 import type { Channel } from './streams'
 import { useMarker } from './useMarker'
@@ -35,7 +36,7 @@ function course(theme: Theme, slot: number, shift: number, extra: number) {
 // Walk the proposed course against the actual footprints of trees, towers,
 // and crystals. The best bend depends on the planet's language mix.
 function placeCourse(planet: T.Group, theme: Theme, slot: number) {
-  const obstacles: { center: T.Vector3; radius: number; gate?: number }[] = planet.userData.obstacles ?? []
+  const obstacles = allObstacles(planet, true)
   let best = Infinity
   let chosen = course(theme, slot, 0, 0)
   for (const shift of [0, 0.06, -0.06, 0.12, -0.12]) {
@@ -209,7 +210,7 @@ function Tributary({ planet, theme, channel, selected, reduce }: Props) {
   const frame = useMemo(() => new T.Matrix4(), [])
   useEffect(() => {
     const obstacles = (planet.userData.obstacles ??= [])
-    const gate = { center: model.gate.position.clone().normalize(), radius: 0.067, gate: slot }
+    const gate = { center: model.gate.position.clone().normalize(), radius: 0.088, gate: slot }
     obstacles.push(gate)
     return () => {
       const i = obstacles.indexOf(gate)

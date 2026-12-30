@@ -187,9 +187,18 @@ test('100 PRs share four reversible gates, with a filtered history and a visit o
 })
 
 test('scrub the star chart, choose a world and restore its deep link', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
-  await page.getByRole('button', { name: '星图', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '星码漫游' })).toBeVisible()
+  await page.getByRole('button', { name: '选择小脸：软萌橘猫' }).click()
+  await page.getByRole('button', { name: '启航出发' }).click()
+  await expect(page.getByRole('heading', { name: '欢迎来到 whitsats 的星系！' })).toBeVisible()
+  await page.getByRole('button', { name: '展开 3D 星图' }).click()
   await expect(planets(page)).toHaveCount(28)
+  // Closing the Star Chart via its top-right close button returns cleanly to the Host Star Port.
+  await page.locator('.atlas-x').click()
+  await expect(page.getByRole('heading', { name: '欢迎来到 whitsats 的星系！' })).toBeVisible()
+  await page.getByRole('button', { name: '展开 3D 星图' }).click()
   await expect
     .poll(() =>
       page
@@ -209,60 +218,280 @@ test('scrub the star chart, choose a world and restore its deep link', async ({ 
   await expect(planets(page)).toHaveCount(1)
   await date.press('End')
   await expect(planets(page)).toHaveCount(28)
-  await page.getByRole('button', { name: /^margin · / }).click()
+  await page.getByRole('button', { name: /^margin · / }).click({ force: true })
   await expect(focused(page)).toHaveText('margin')
   await expect(page).toHaveURL(/repo=margin/)
   await page.reload()
   await expect(focused(page)).toHaveText('margin')
 })
 
-test('the default site explores public repositories without offering or requesting sign-in', async ({
+test('guests explore public repositories without identity requests and can opt into a personal token', async ({
   page,
 }) => {
-  test.skip(!!process.env.VITE_WORKER_URL, 'This check targets the static site without a Worker.')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const identityRequests: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
-    if (/\/(login|callback|oauth|me|user)(\/|$)/.test(path) || request.headers().authorization) {
+    if (/\/(user|graphql)(\/|$)/.test(path) || request.headers().authorization) {
       identityRequests.push(path)
     }
   })
-  async function expectNoSignIn() {
-    const prompt = /登录|授权|sign in|log in/i
-    await expect(page.locator('main')).not.toContainText(prompt)
-    await expect(page.getByRole('button', { name: prompt })).toHaveCount(0)
-    await expect(page.getByRole('link', { name: prompt })).toHaveCount(0)
-  }
   await page.goto('/')
-  await expect(focused(page)).toBeVisible()
-  await expectNoSignIn()
+  await expect(page.getByRole('heading', { name: '星码漫游' })).toBeVisible()
+  // Base canvas never nags for login/token before the user opens a modal.
+  await expect(page.locator('main')).not.toContainText(/登录|授权|sign in|log in/i)
   await page.getByRole('button', { name: '旅行设置' }).click()
   await expect(page.getByRole('dialog', { name: '旅行设置' })).toBeVisible()
-  await expectNoSignIn()
+  // Connecting a personal token is opt-in.
+  await page.getByRole('button', { name: /GitHub Token 授权/ }).click()
+  const tokenDialog = page.getByRole('dialog', { name: 'GitHub Token 授权' })
+  await expect(tokenDialog).toBeVisible()
+  await expect(tokenDialog.locator('a.token-link')).toHaveAttribute(
+    'href',
+    /github\.com\/settings\/tokens\/new.*scopes=$/,
+  )
   await page.getByRole('button', { name: '关闭', exact: true }).click()
-  await page.getByRole('button', { name: '探索宇宙', exact: true }).click()
-  const username = page.getByRole('textbox', { name: 'GitHub 用户名' })
+  const username = page.getByRole('textbox', { name: '目的地 GitHub 用户名' })
   await expect(username).toBeVisible()
-  await expectNoSignIn()
   await username.fill('tiny-star')
   await username.press('Enter')
+  await expect(page.getByRole('heading', { name: '欢迎来到 tiny-star 的星系！' })).toBeVisible()
+  await page.getByRole('button', { name: '展开 3D 星图' }).click()
+  await page.getByRole('button', { name: /^world-001 · / }).click({ force: true })
   await expect(focused(page)).toHaveText('world-001')
   await page.locator('.launch').click()
   await page.locator('.groundnav .gold').click()
   await expect(archive(page).getByRole('heading')).toHaveText('world-001')
-  await expectNoSignIn()
   expect(identityRequests).toEqual([])
 })
 
-test('guest search paginates past 100 projects and loads language details on demand', async ({ page }) => {
+test('keyboard navigation stays inside the active dialog and restores focus on close', async ({ page }) => {
   await page.goto('/')
+  const trigger = page.getByRole('button', { name: '旅行设置' })
+  await trigger.press('Enter')
+  const modal = page.getByRole('dialog')
+  const close = modal.getByRole('button', { name: '关闭', exact: true })
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(modal.locator(':focus')).toHaveCount(1)
+  await expect(close).not.toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(close).toBeFocused()
+  await modal.getByRole('button', { name: /GitHub Token 授权/ }).press('Enter')
+  await expect(modal.locator('.token-input input')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
+test('an invalid direct target returns to a usable launch form', async ({ page }) => {
+  await page.goto('/?user=%40')
+  await expect(page.getByRole('alert')).toContainText('GitHub 用户名')
+  await page.locator('.cover-input input').fill('whitsats')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('.cover-go')).toBeEnabled()
+})
+
+const profile = { login: 'traveler', avatar_url: 'https://avatars.githubusercontent.com/test' }
+const cors = { 'Access-Control-Allow-Origin': '*' }
+
+test('connecting a token after a rate limit replays the exact deep link, then logout clears it', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('https://api.github.com/users/sky', (route) =>
+    route.fulfill({ status: 429, headers: cors, json: {} }),
+  )
+  await page.route('https://api.github.com/user', (route) =>
+    route.fulfill({ headers: cors, json: profile }),
+  )
+  await page.route('https://api.github.com/graphql', (route) => {
+    const login = route.request().postDataJSON().variables.login
+    const nodes = publicRepos(login, 2).map((repo) => ({
+      name: repo.name,
+      url: repo.html_url,
+      createdAt: repo.created_at,
+      languages: { totalSize: 0, edges: [] },
+    }))
+    return route.fulfill({
+      headers: cors,
+      json: { data: { user: { login, avatarUrl: profile.avatar_url, repositories: { nodes } } } },
+    })
+  })
+  await page.goto('/?user=sky&repo=world-001')
+  await page.locator('.token-rescue').click()
+  await page.locator('.token-input input').fill('test-placeholder')
+  await page.getByRole('button', { name: '连接并重试' }).click()
+  await expect(focused(page)).toHaveText('world-001')
+  await expect(page.locator('.owner')).toContainText('sky')
+  await expect(page).toHaveURL(/\?user=sky&repo=world-001$/)
+  const tokenSaved = () =>
+    page.evaluate(() => [
+      !!localStorage.getItem('galaxy_github_token_local'),
+      !!sessionStorage.getItem('galaxy_github_token_session'),
+    ])
+  expect(await tokenSaved()).toEqual([false, true])
+  await page.getByRole('button', { name: '旅行设置' }).click()
+  await page.getByRole('button', { name: /@traveler/ }).click()
+  await page.getByRole('button', { name: '清除 Token' }).click()
+  expect(await tokenSaved()).toEqual([false, false])
+})
+
+test('closing the token dialog cancels verification without dismissing the next dialog', async ({
+  page,
+}) => {
+  const pending = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<void>()
+  await page.route('https://api.github.com/user', async (route) => {
+    pending.resolve()
+    await response.promise
+    await route.fulfill({ headers: cors, json: profile })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '旅行设置' }).click()
+  await page.getByRole('button', { name: /GitHub Token 授权/ }).click()
+  await page.locator('.token-input input').fill('test-placeholder')
+  await page.locator('.token-check input').check()
+  await page.getByRole('button', { name: '验证并连接' }).click()
+  await pending.promise
+  const cancelled = page.waitForEvent('requestfailed', (req) => req.url() === 'https://api.github.com/user')
+  await page.keyboard.press('Escape')
+  await page.locator('.cabin-entry').click()
+  response.resolve()
+  await cancelled
+  await expect(page.locator('.panel-collection')).toBeVisible()
+  await expect(page.locator('.passport-stats strong').first()).toHaveText('0')
+  expect(await page.evaluate(() => !!localStorage.getItem('galaxy_github_token_local'))).toBe(false)
+})
+
+test('real canvas clicks reach the bird, collection cabin and residents', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  // The 1366 × 768 camera is stationary in reduced motion. Exercise actual ray casting.
+  await page.mouse.click(742, 494)
+  await expect(page.locator('.toast')).toContainText('W 帽小鸟')
+  await page.mouse.click(352, 498)
+  await expect(page.locator('.room-stop')).toHaveCount(4)
+  await expect(page.locator('#room-badges')).toBeVisible()
+  // The floating medal itself has a hit area separate from the label.
+  await page.mouse.click(538, 246)
+  await expect(page.locator('.panel-collection')).toBeVisible()
+  await expect(page.locator('.passport-badges')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#room-album')).toBeVisible()
+  await page.keyboard.down('w')
+  await expect(page.locator('.room-help .gold')).toBeVisible()
+  await page.keyboard.up('w')
+  await page.keyboard.press('e')
+  await expect(page.locator('.panel-collection')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  await page.goto('/?user=whitsats&repo=dsh-composer-pet')
+  await page.locator('.ready .launch').click()
+  await expect(page.locator('.groundnav')).toBeVisible()
+  await page.mouse.click(258, 556)
+  await expect(page.locator('.critter-bubble')).toContainText('小蟒蛇')
+  await expect(page.locator('.critter-bubble')).toContainText('新发现')
+})
+
+test('archive seats change groups, search across pages and return to the planet', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const calls: number[] = []
+  await page.route('**/repos/whitsats/margin/contributors*', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const n = Number(params.get('page'))
+    calls.push(n)
+    const people = Array.from({ length: 107 }, (_, i) => ({
+      login: 'author-' + (i + 1),
+      type: 'User',
+      contributions: 111 - i,
+      avatar_url: 'https://avatars.githubusercontent.com/u/' + i,
+    }))
+    await route.fulfill({ headers: cors, json: people.slice((n - 1) * 100, n * 100) })
+  })
+  await page.goto('/?user=whitsats&repo=margin')
+  await page.locator('.ready .launch').click()
+  await page.locator('.groundnav .gold').click()
+  await page.locator('.archive-enter').click()
+  const seats = page.locator('.room-name')
+  await expect(seats).toHaveText(['@author-1', '@author-2', '@author-3'])
+  await page.getByRole('button', { name: '近看同伴' }).click()
+  await expect(page.locator('#room-timeline')).toBeHidden()
+  await expect(seats.last()).toBeInViewport()
+  await page.getByRole('button', { name: '回到全景' }).click()
+  await expect(page.locator('#room-timeline')).toBeVisible()
+  await page.getByLabel('下一组贡献者').click()
+  await expect(seats.first()).toHaveText('@author-4')
+  await page.getByLabel('选择贡献者分组').selectOption('33')
+  await expect(seats).toHaveText(['@author-100'])
+  await page.locator('.crew-switch').getByText('加载更多').click()
+  await expect(seats).toHaveText(['@author-100', '@author-101', '@author-102'])
+  await page.locator('.crew-switch').getByText('名单 · 107').click()
+  await expect(page.locator('.crew-card')).toHaveCount(9)
+  await page.getByLabel('下一页贡献者').click()
+  await expect(page.locator('.crew-card').first()).toContainText('@author-10')
+  await page.getByLabel('查找贡献者').fill('@AUTHOR-106')
+  await expect(page.locator('.crew-card')).toHaveCount(1)
+  await page.getByLabel('在室内见 @author-106').click()
+  await expect(seats).toHaveText(['@author-106', '@author-107'])
+  await page.locator('#room-timeline').click()
+  await expect(archive(page).getByRole('slider')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(seats.last()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.groundTop')).toContainText('margin')
+  expect(calls).toEqual([1, 2])
+})
+
+test('popular routes filter, land, skip visited stops and open a full owner map on demand', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  let catalogs = 0
+  page.on('request', (req) => {
+    if (new URL(req.url()).pathname === '/users/many-stars/repos') catalogs++
+  })
+  await page.route('**/search/repositories*', async (route) => {
+    const filtered = new URL(route.request().url()).searchParams.get('q')!.includes('language:Python')
+    const items = publicRepos('many-stars', filtered ? 3 : 5).map((repo, i) => ({
+      ...repo,
+      owner: { login: 'many-stars' },
+      created_at: new Date().toISOString(),
+      stargazers_count: 50 - i,
+    }))
+    await route.fulfill({ headers: cors, json: { items } })
+  })
+  await page.goto('/')
+  await page.locator('.route-entry').click()
+  await expect(page.locator('.route-list li')).toHaveCount(5)
+  await page.getByLabel('航线语言').selectOption('Python')
+  await expect(page.locator('.route-list li')).toHaveCount(3)
+  await page.getByLabel('前往 many-stars/world-001').click()
+  await expect(page.locator('.groundTop')).toContainText('world-001')
+  await page.locator('.route-next').click()
+  await expect(page.locator('.groundTop')).toContainText('world-002')
+  await page.locator('.route-controls button').first().click()
+  await expect(page.locator('.route-list')).toContainText('已踏足')
+  await expect(page.locator('.route-list [aria-current]')).toContainText('world-002')
+  await page.getByRole('button', { name: '随机出发' }).click()
+  await expect(page.locator('.groundTop')).toContainText('world-003')
+  await page.getByRole('button', { name: '换条航线' }).click()
+  expect(catalogs).toBe(0)
+  await page.locator('.route-owner').click()
+  await expect(focused(page)).toHaveText('world-003')
+  expect(catalogs).toBe(2)
+})
+
+test('guest search paginates past 100 projects and loads language details on demand', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/?user=whitsats')
   await page.locator('button.owner').click()
   const username = page.getByRole('dialog').getByRole('textbox')
   await username.fill('many-stars')
   await username.press('Enter')
   await expect(page.locator('button.owner')).toContainText('many-stars')
-  await page.getByRole('button', { name: '星图', exact: true }).click()
+  await page.getByRole('button', { name: '展开 3D 星图' }).click()
   await expect(planets(page)).toHaveCount(103)
   await page.locator('.atlas-list').click()
   await page.getByRole('dialog').getByRole('textbox').fill('world-007')
@@ -280,14 +509,14 @@ test('guest search paginates past 100 projects and loads language details on dem
 test('zoom from the outer orbit to the full star chart, then locate and collect a creature', async ({
   page,
 }) => {
-  await page.goto('/')
+  await page.goto('/?user=whitsats')
   await expect(page.locator('main.ready .stage canvas')).toBeVisible()
   for (let i = 0; i < 3; i++) await page.getByRole('button', { name: '缩小', exact: true }).click()
   await page.locator('.outer-orbit button').first().click()
   await expect(focused(page)).toHaveText('langgraph-agent-course')
   for (let i = 0; i < 3; i++) await page.getByRole('button', { name: '缩小', exact: true }).click()
   await page.getByRole('button', { name: '展开时间星图' }).click()
-  await page.getByRole('button', { name: /^dsh-composer-pet · / }).click()
+  await page.getByRole('button', { name: /^dsh-composer-pet · / }).click({ force: true })
   await page.locator('.launch').click()
   await expect(page.locator('.locate small')).toHaveText(['33.7%', '33.2%', '33.1%'])
   await page.getByRole('button', { name: 'Python', exact: true }).click()
@@ -295,7 +524,11 @@ test('zoom from the outer orbit to the full star chart, then locate and collect 
   await page.keyboard.down('w')
   await page.keyboard.press('Space')
   await page.keyboard.up('w')
-  await page.getByRole('button', { name: '语言图鉴', exact: true }).click()
+  // Collection Cabin is exclusively accessed back in Base after ending the journey.
+  await page.locator('button.end').click()
+  await page.getByRole('button', { name: '返回我的基地' }).click()
+  await page.locator('header .cabin-entry').click()
+  await page.getByRole('tab', { name: /语言小生物/ }).click()
   await expect(page.locator('.species .found')).toHaveCount(3)
   await expect(page.locator('.species .found').filter({ hasText: 'Python' })).toContainText('小蟒蛇')
 })
@@ -320,9 +553,23 @@ test('fork history shows its origin, paginates and preserves the selected event 
   const selected = archive(page).locator('.archive-current a')
   const href = await selected.getAttribute('href')
   const older = archive(page).getByRole('button', { name: '加载更早提交' })
-  const next = page.waitForRequest(/commits\?sha=[a-f0-9]{40}&per_page=100&page=2/)
+  const pageTwo = /\/repos\/whitsats\/muse-gadget-sdk\/commits\?sha=[a-f0-9]{40}&per_page=100&page=2$/
+  await page.route(pageTwo, (route) => {
+    const sha = 'a'.repeat(40)
+    return route.fulfill({
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      json: [
+        {
+          sha,
+          html_url: 'https://github.com/whitsats/muse-gadget-sdk/commit/' + sha,
+          commit: { message: 'Earlier commit', committer: { date: '2025-01-01T00:00:00Z' } },
+        },
+      ],
+    })
+  })
   await older.click()
-  await next
+  // The button also changes its name while fetching. Wait for the new row first.
+  await expect(archive(page).locator('.archive-window')).toContainText('101 / 637')
   await expect(older).toHaveCount(0)
   await expect(selected).toHaveAttribute('href', href!)
 })
@@ -355,17 +602,99 @@ test('bookmarks and discoveries stay with the visitor when traveling to a contri
   await button('贡献者').click()
   await expect(page.locator('.archive-people button')).toHaveCount(1)
   await button('@tiny-star').click()
+  await expect(page.getByRole('heading', { name: '欢迎来到 tiny-star 的星系！' })).toBeVisible()
   await expect(page.locator('button.owner')).toContainText('tiny-star')
-  await expect(focused(page)).toHaveText('world-001')
   await expect(page.locator('button.owner img')).toHaveAttribute(
     'src',
     'https://avatars.githubusercontent.com/test',
   )
-  await button('图鉴').click()
+  await page.getByRole('button', { name: '展开 3D 星图' }).click()
+  await page.getByRole('button', { name: /^world-001 · / }).click({ force: true })
+  await expect(focused(page)).toHaveText('world-001')
+  await page.locator('.dock .dock-end').click()
+  await page.getByRole('button', { name: '返回我的基地' }).click()
+  await page.locator('header .cabin-entry').click()
+  await page.getByRole('tab', { name: /语言小生物/ }).click()
   await expect(page.locator('.species .found')).toHaveCount(3)
   await page.goto(url)
   await button('星图').click()
   await expect(page.locator('.atlas-world[aria-current]')).toHaveAccessibleName(/已收藏.*已到访/)
+})
+
+test('upgrading a full v1 album keeps the newest 48 postcards across reloads', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  // Create a v1 database on the same origin before the app first opens it.
+  await page.goto('/bird.png')
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('codeorbit-base', 1)
+        request.onupgradeneeded = () => {
+          const album = request.result.createObjectStore('album', { keyPath: 'id' })
+          for (let i = 0; i < 48; i++) {
+            album.put({
+              id: 'old-' + i,
+              createdAt: i + 1,
+              owner: 'whitsats',
+              repoName: 'old-' + i,
+              theme: 'forest',
+              mood: 'day',
+              dataUrl: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>',
+            })
+          }
+        }
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+          request.result.close()
+          resolve()
+        }
+      }),
+  )
+  await page.goto('/?user=whitsats&repo=dsh-composer-pet')
+  await page.locator('.ready .launch').click()
+  await page.getByRole('button', { name: '星球明信片' }).click()
+  await page.getByRole('button', { name: '拍一张明信片' }).click()
+  await expect(page.locator('.toast')).toContainText('已收入基地相册')
+
+  const openAlbum = async () => {
+    await page.goto('/')
+    await page.locator('.cabin-entry').click()
+    await page.getByRole('tab', { name: /相册/ }).click()
+  }
+  await openAlbum()
+  const cards = page.locator('.album-card')
+  await expect(cards).toHaveCount(48)
+  await expect(cards.first()).toContainText('dsh-composer-pet')
+  await expect(cards.last()).toContainText('old-1')
+  const image = cards.first().locator('img')
+  await expect(image).toHaveAttribute('src', /^data:image\/png/)
+  await expect(image).toHaveJSProperty('naturalWidth', 1600)
+  await page.getByRole('button', { name: '删除相片 dsh-composer-pet' }).click()
+  await expect(page.locator('.toast')).toContainText('已从相册移除')
+  await openAlbum()
+  await expect(cards).toHaveCount(47)
+  await expect(cards.first()).toContainText('old-47')
+})
+
+test.describe('compact touch screen', () => {
+  test.use({
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: 'reduce',
+  })
+
+  test('the chart controls fit and closing returns to the selected planet', async ({ page }) => {
+    await page.goto('/?user=whitsats&repo=margin')
+    await page.locator('.ready .launch').waitFor()
+    await page.getByRole('button', { name: '星图', exact: true }).tap()
+    const close = page.getByRole('button', { name: '关闭时间星图' })
+    await expect(close).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('.atlas-now')).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('button', { name: '放大星图' })).toBeInViewport({ ratio: 1 })
+    await close.tap()
+    await expect(focused(page)).toHaveText('margin')
+  })
 })
 
 test.describe('mobile with storage blocked', () => {
@@ -391,6 +720,11 @@ test.describe('mobile with storage blocked', () => {
     await expect(page.locator('.neighbor')).toHaveCount(0)
     await expect(page.locator('.launch')).toBeInViewport()
     await page.locator('.launch').tap()
+    await page.getByRole('button', { name: '星球明信片' }).tap()
+    await page.getByRole('button', { name: '拍一张明信片' }).tap()
+    await expect(page.locator('.toast')).toContainText('刷新前请下载 PNG')
+    await page.getByRole('button', { name: '重拍一张' }).tap()
+    await page.getByRole('button', { name: '退出拍照' }).tap()
     await page.locator('.groundnav .gold').tap()
     await expect(archive(page).getByRole('heading')).toHaveText('world-001')
     await expect(archive(page).locator('.archive-event')).toHaveCount(1)
@@ -399,6 +733,6 @@ test.describe('mobile with storage blocked', () => {
     await page.locator('button.end').tap()
     await expect(page.locator('.goodbye')).toContainText('tiny-star')
     await page.locator('.goodbye .gold').tap()
-    await expect(focused(page)).toBeVisible()
+    await expect(page.getByRole('heading', { name: '星码漫游' })).toBeVisible()
   })
 })

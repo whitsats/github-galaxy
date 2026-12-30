@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 export type XYZ = [number, number, number]
 export const matte = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.83 })
 export const satin = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.37, metalness: 0.075 })
+export const brass = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.27, metalness: 0.52 })
 export const glass = new T.MeshStandardMaterial({
   vertexColors: true,
   roughness: 0.17,
@@ -12,14 +13,27 @@ export const glass = new T.MeshStandardMaterial({
 })
 export const shine = new T.MeshBasicMaterial({ vertexColors: true })
 
-// These four materials are shared across the cast and live for the renderer's lifetime.
-for (const material of [matte, satin, glass, shine]) material.userData.shared = true
+// These materials are shared across the cast and live for the renderer's lifetime.
+for (const material of [matte, satin, brass, glass, shine]) material.userData.shared = true
 
 export function joint(parent: T.Group, x = 0, y = 0, z = 0) {
   const g = new T.Group()
   g.position.set(x, y, z)
   parent.add(g)
   return g
+}
+
+// A shared outline for the port compass, enamel insignia and roof ornament.
+export function starShape(radius: number, points = 4, inset = 0.36) {
+  const shape = new T.Shape()
+  shape.moveTo(0, radius)
+  for (let i = 1; i < 2 * points; i++) {
+    const a = (i * Math.PI) / points
+    const r = i % 2 ? radius * inset : radius
+    shape.lineTo(r * Math.sin(a), r * Math.cos(a))
+  }
+  shape.closePath()
+  return shape
 }
 
 export function part(
@@ -99,6 +113,25 @@ export function bundle(parent: T.Group) {
     for (const g of parts) g.dispose()
     parent.add(new T.Mesh(geo, material))
   }
+}
+
+// Flatten fixed subassemblies (e.g. both portholes) before grouping by finish.
+// Preserved joints stay independently movable.
+export function collapseStatic(group: T.Group, preserve: Set<T.Object3D> = new Set()) {
+  group.updateMatrixWorld()
+  const meshes: T.Mesh[] = []
+  group.traverse((obj) => {
+    if (!(obj instanceof T.Mesh)) return
+    let cur: T.Object3D | null = obj
+    while (cur && cur !== group) {
+      if (preserve.has(cur)) return
+      cur = cur.parent
+    }
+    meshes.push(obj)
+  })
+  for (const m of meshes) if (m.parent !== group) group.attach(m)
+  for (const c of [...group.children]) if (c instanceof T.Group && !preserve.has(c)) group.remove(c)
+  bundle(group)
 }
 
 // A grid on a curved surface, optionally painted per vertex.

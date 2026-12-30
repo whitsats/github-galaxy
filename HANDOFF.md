@@ -1,10 +1,17 @@
-# 小小代码宇宙 · 开发交接
+# 星码漫游 · CodeOrbit 开发交接
 
-2026-12-29，工作目录 `D:\Code\github-galaxy`。先看 [设计原稿](page://page_5b5203137dc08191a413ec3943568d4d) 第 04、05、06、10 节，以及 [开发计划](docs/开发计划.md)。本文件记录最新实现、实测结果和下一轮验收方法。
+从 [README](README.md) 启动项目，再对照 [开发计划](docs/开发计划.md) 和 [设计原稿](page://page_5b5203137dc08191a413ec3943568d4d) 第 04、05、06、10 节。本文件保留 2026-12-29 的调试样本，便于逐场景复测。
 
-**已按用户要求暂停开发。下一轮先排查整颗星球的穿模，再修着陆闪烁、调低腿部频率。三项均未修复。** 本轮的性能优化、PR 支流和小鸟材质已在工作区。现有自动化测试和帧间隔测量未覆盖上述问题。
+## 当前入口
 
-## 下一轮从这里开始
+- [星港基地](http://localhost:5173/) 可选择小脸和目的地。点「启航出发」到达主人星港，再点「展开 3D 星图」。带 `?user=whitsats&repo=neon-rift` 的链接直接定位仓库，适合复测着陆。
+- [页面状态](src/main.tsx) 管理旅程、个人连接和收集小屋。[时间星图](src/Atlas.tsx) 负责选仓库，[场景](src/Stage.tsx) 负责基地、轨道和地表。[相册](src/album.ts) 与 [护照](src/critterTalk.ts) 分别管理明信片和徽章统计。
+- [数据访问](src/api.ts) 默认使用游客公开 REST。访客可在「旅行设置」中自行填写 GitHub Token，由浏览器直接查询 GitHub GraphQL。两种模式都展示公开仓库。站点可静态发布。
+- 已修复下文记录的穿模、着陆闪回和步频过快三项问题。复查碰撞请看 [球面移动](src/collision.ts) 和 [碰撞测试](tests/collision.test.ts)，复查着陆请看 [飞行时间线](src/layout.ts) 和 [时间线测试](tests/streams.test.ts)。[步行动画](src/Walkers.tsx) 按实际位移推进，并限制每秒摆动频率。
+
+## 历史复现记录
+
+以下三项保留修复前的代码行号、截图、实测数据和当时的修复建议。回归时可沿用复现路线和验收方法。
 
 ### 1. 多处穿模，先做全场景排查
 
@@ -36,9 +43,9 @@
 
 建议同时调步幅和每秒步频上限，按实际移动速度平滑起停。镜头重置、自动对焦、跳跃和碰撞纠偏要单独处理。验收访客与领航员的直走、斜走、慢拖、急停、跟随和原地转身，分别观察 30、60、120 Hz 下的双腿和鞋底。
 
-### 复现脚本
+### 旧版复现脚本
 
-保留了 [本轮只读诊断脚本](docs/diagnostics/landing.mjs)，仅在独立的 Playwright Chrome 页面里注入采样，指向 5173 开发服务。先运行 `npm.cmd run dev`，再开一个 PowerShell 终端执行以下命令。
+[旧版只读诊断脚本](docs/diagnostics/landing.mjs) 在独立的 Playwright Chrome 页面里注入采样，指向 5173 开发服务。它依赖旧版 `q.craft` 和 `explorer.copy(normal)` 等代码片段。当前场景已改写，重新使用前需先更新脚本的插桩位置。原复现步骤是先运行 `npm.cmd run dev`，再开一个 PowerShell 终端执行以下命令。
 
 ```powershell
 node docs/diagnostics/landing.mjs
@@ -47,30 +54,29 @@ node docs/diagnostics/landing.mjs
 Remove-Item Env:FRUIT
 ```
 
-不设置 FRUIT 时逐次输出总帧数、首次 walk 的帧索引、flight 内计时倒退次数和切换前后的采样。设置后会用镜头对准一个红果子，输出碰撞登记与人物距离，截图写到本机 `artifacts/apple-check.jpg`。新环境先建 `artifacts` 目录。脚本依赖当前 Vite 转译的变量名，改动场景代码后需同步检查插桩是否命中。应用本身不含这些调试接口。
+原脚本不设置 FRUIT 时逐次输出总帧数、首次 walk 的帧索引、flight 内计时倒退次数和切换前后的采样。设置后会用镜头对准一个红果子，输出碰撞登记与人物距离，截图写到本机 `artifacts/apple-check.jpg`。新环境先建 `artifacts` 目录。应用本身不含这些调试接口。
 
-## 启动和现场
+## 启动和回归样本
 
-- React 19、Vite 7、TypeScript、Three.js 与 React Three Fiber。用 Windows PowerShell。交接时 [开发服务器](http://localhost:5173/) 和 [构建预览](http://localhost:4173/) 均在运行。4173 只反映上一次构建。
-- Git 在 `main`，尚无初始提交。项目文件都在工作区，不能通过切分支恢复。没有推送、发布 Pages、部署 Worker 或配置正式 OAuth。
-- 依赖已安装。服务不在时执行 `npm.cmd run dev`。新环境先用 Node 24 和 `npm.cmd ci`。默认无需密钥。浏览器测试和缩略图脚本使用本机 Chrome。
+- React 19、Vite 7、TypeScript、Three.js 与 React Three Fiber。Windows PowerShell 下可用 Node 24，首次运行 `npm.cmd ci`。浏览器测试和缩略图脚本使用本机 Chrome。
+- 执行 `npm.cmd run dev` 打开 [开发服务器](http://localhost:5173/)。执行 `npm.cmd run build` 后用 `npm.cmd run preview` 查看 [构建预览](http://localhost:4173/)。预览仅反映上一次构建。
 - 穿模和闪烁先测 neon-rift。常规性能基线用 [whitsats / dsh-composer-pet](http://localhost:5173/?user=whitsats&repo=dsh-composer-pet)。PR 离线样本用 [whitsats / whitsats](http://localhost:5173/?user=whitsats&repo=whitsats)，再测 [Youyuxi / amanda](http://localhost:5173/?user=Youyuxi&repo=amanda) 一类需要实时补语言数据的项目。
-- 已有 [入口](docs/previews/intro.jpg)、[外围轨道](docs/previews/orbit.jpg)、[时间星图](docs/previews/atlas.jpg)、[三语言地表](docs/previews/hello.jpg)、[头盔](docs/previews/helmets.jpg)、[窄屏](docs/previews/smallland.jpg) 截图。临时脚本在本机 `artifacts/`，该目录已被 Git 忽略。
+- 历史截图包括 [入口](docs/previews/intro.jpg)、[外围轨道](docs/previews/orbit.jpg)、[时间星图](docs/previews/atlas.jpg)、[三语言地表](docs/previews/hello.jpg)、[头盔](docs/previews/helmets.jpg)、[窄屏](docs/previews/smallland.jpg)。临时脚本在本机 `artifacts/`，该目录已被 Git 忽略。
 
 ## 1 · 切换卡顿与镜头连续性
 
 ### 已做的修改
 
-- [飞行时间线](src/layout.ts) 和 [页面状态](src/main.tsx) 共用 1,750 ms 的起止时间。迟到的语言响应只刷新图鉴与模型。跳过和取消从当前位置衔接。减少动态效果可直接着陆。
-- [浏览器后台线程](src/planet.worker.ts) 负责地貌与植被，通过 Transferable 返回几何数据。[调度器](src/worldBuilder.ts) 优先生成主星，忽略过期任务，线程不受支持时回退主线程。这与云端的 Cloudflare Worker 各自独立。
+- [飞行时间线](src/layout.ts) 用 `FLIGHT_MS` 控制时长。[页面状态](src/main.tsx) 将阶段与起始时间一起传给 3D 场景。迟到的语言响应只刷新图鉴与模型。减少动态效果可直接着陆。
+- [浏览器 Web Worker](src/planet.worker.ts) 生成地貌与植被，通过 Transferable 返回几何数据。[调度器](src/worldBuilder.ts) 优先生成主星，忽略过期任务，浏览器不支持后台线程时回退到主线程。
 - [场景](src/Stage.tsx) 在相邻槽位复用同一个仓库的模型，短时保留退场星球，精确语言比例返回前保留原地貌。地表朝向、档案镜头和地貌生长分别平滑过渡。[两位宇航员](src/Walkers.tsx) 常驻并预编译材质。改掉了首次着陆造成掉帧的全屏光晕与操作条模糊。
 - 常规画质首次进入不超过 120 个仓库的星系时，在地形准备期间展示真实星图。星图就绪不额外等待，保留一张 [星云画布](src/Nebula.tsx)。轻量模式、减少动画和超大星系跳过此预览，首开完整星图的性能需要另测。
 
-### 对照测量
+### 历史对照测量
 
-执行 `npm.cmd run build` 后启动 4173 构建预览，再运行 [测速脚本](scripts/motion.mjs) 对应的 `npm.cmd run test:motion`。默认 whitsats/dsh-composer-pet。设置 `$env:REPO='whitsats'` 可测带 PR 的快照。下表取 1000 × 720 无头 Chrome，单位为毫秒，数值为各阶段最大的 requestAnimationFrame 间隔，四舍五入。首屏准备时间不在表内。
+执行 `npm.cmd run build` 后启动 4173 构建预览，再运行 [测速脚本](scripts/motion.mjs) 对应的 `npm.cmd run test:motion`。默认 whitsats/dsh-composer-pet。设置 `$env:REPO='whitsats'` 可测带 PR 的快照。下表是旧版在 1000 × 720 无头 Chrome 下的测量，单位为毫秒，数值为各阶段最大的 requestAnimationFrame 间隔，四舍五入。首屏准备时间不在表内。当前版本应重新测量。
 
-| 路线 | 优化前 | 本轮默认星球 | 本轮带 PR 星球 |
+| 路线 | 优化前 | 优化后默认星球 | 优化后带 PR 星球 |
 | --- | ---: | ---: | ---: |
 | 下一颗 | 217 | 33 | 25 |
 | 上一颗 | 250 | 33 | 25 |
@@ -97,9 +103,9 @@ Remove-Item Env:FRUIT
 
 对照截图为 [创建时](docs/previews/pr-baseline-0.jpg) 和 [合并后](docs/previews/pr-baseline-1.jpg)。当时位于第 154 和 155 条，定位时应使用 PR URL 和状态。次选 [pallets/flask](https://github.com/pallets/flask/pulls)，另一次采样最近 100 条含 6 条合并、94 条未合并关闭，缺开放样本。
 
-本轮实测新截图为 [#18315 等待](docs/previews/pr-open.jpg)、[#18315 汇入](docs/previews/pr-merged.jpg)、[#18350 干河道](docs/previews/pr-dry.jpg)、[走到河边](docs/previews/pr-visit.jpg) 和 [手机视口](docs/previews/pr-mobile.jpg)。可从原始链接核对时间。回看时左上角会标出所选 PR 和状态，点击可退出回看。
+历史样本截图为 [#18315 等待](docs/previews/pr-open.jpg)、[#18315 汇入](docs/previews/pr-merged.jpg)、[#18350 干河道](docs/previews/pr-dry.jpg)、[走到河边](docs/previews/pr-visit.jpg) 和 [手机视口](docs/previews/pr-mobile.jpg)。可从原始链接核对时间。回看时左上角会标出所选 PR 和状态，点击可退出回看。
 
-- [公开请求](src/api.ts) 沿用现有响应里的 head.ref、base.ref、default_branch，未增加分支请求。REST 首次进档案读取最近 100 条 PR。[可选 GraphQL](worker/src/github.ts) 读取最近 5 条，保留 headRefName、baseRefName 和默认分支名。缓存已升到 v3。只有提交支持加载更早记录。
+- [公开请求](src/api.ts) 在游客模式下使用 REST，首次查询档案最多读取最近 100 条 PR，从响应获取 head.ref、base.ref 和 default_branch。Token 模式直接查询 GitHub GraphQL，最多读取最近 10 条 PR，保留 headRefName、baseRefName 和默认分支名。只有提交支持加载更早记录。
 - [支流](src/Rivers.tsx) 按真实球面采样河床，避开主要树木与建筑。水面按已知事件推进或退回。只有目标与已知默认分支一致的合并才连入主河。其他目标或缺失分支信息时支流独立。冰雪与糖果地表使用各自的海岸或糖霜边缘。地貌表达协作，不复原历史代码树。
 - [时间地标](src/TimelineLandmarks.tsx) 与 [档案](src/Archive.tsx) 双向定位。里程碑按链接保留山峰位置，关闭时由云变旗。密集地标用时间分组，允许同一区域先后显示不同记录。已实现地表走到选定闸口，普通关闭档案会回到原来位置。
 - [单元测试](tests/streams.test.ts) 包括无 PR、重复 URL、状态倒退、未知分支、非默认目标、1 万条合成 PR 仍只有 4 段。浏览器另测 100 条 PR。1 万条只用于逻辑压力测试，未从 GitHub 读取 1 万条历史，也没有渲染 1 万行列表。
@@ -108,15 +114,14 @@ Remove-Item Env:FRUIT
 
 - W 帽小鸟保留 Profile 原型。[绒毛与织纹](src/birdFabric.ts) 已用于 [身体和翅膀](src/mascots.ts)，压低亮部、收短边缘绒毛、增加帽徽对比。已检查 [近景与小尺寸](docs/previews/bird.png)、[星系入口](docs/previews/intro.jpg) 和 [太空港](docs/previews/bye.jpg)。
 - 仍需完善 Tag 年代碑、状态筛选和更早 PR 的按需分页。检查少数冰雪地形的树冠遮挡、时间地标和河段相交，以及不同地表的水边细节。
-- 其余旅程包括入场太空港、可跳过的星河诞生、登船和停机坪着陆、领航员陪行指路、返回舱门挥手、跨年份时间门。现有星图、自动飞抵、行走和告别已能连通，仍需补动作与过渡。
-- 后续再考虑可驾驶飞船、作者故事墙与策展、私有仓库授权、分享范围预览和纪念卡。当前只展示公开仓库。
+- 已有基地启航、星港迎接、时间星图、着陆陪行、伙伴对话、明信片和返程。复测时可从同一基地连续拜访多个星系，再检查收集小屋。
+- 后续可考虑可驾驶飞船、作者故事墙与策展。当前只展示公开仓库。
 
 ## 4 · 保留的决定和验证状态
 
 - 一仓一星，Fork 是卫星。按代码字节数对数缩放，按多语言比例在同一球面融合地表、植被和角色。三类基础地貌、20 种语言伙伴，主星最多显示 8 种。Python 小蟒蛇、PHP 小象、Ruby 红宝石。默认快照 27 个非 Fork 和 1 个 Fork。头盔内置头像，访客和主人在同一个 3D 场景，进入别人的宇宙时保留访客、收藏与图鉴。
-- 首页已移除登录按钮，主按钮改为「着陆探索」。默认 GitHub Pages 免登录运行，浏览器直接读公开 REST，仓库语言与历史按需加载。只有显式配置 `VITE_WORKER_URL` 才在旅行设置提供可选 OAuth。当前 Worker 需要用户会话，尚未实现应用级免登录 GraphQL 代理。
-- 通过已认证的本机 gh 实测，whitsats 的 28 个仓库及语言查询花费 1 次请求、1 点。GraphQL 依查询复杂度扣点，也有次级限制。通常每用户每小时 5,000 点。若改为应用凭据取公开数据，访客可免登录，但服务端需要保管凭据、缓存和管理共享额度。匿名 REST 通常每 IP 每小时 60 次。见 [GraphQL 限额](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) 和 [REST 限额](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。
-- 已通过生产构建、31 个前端单元测试、10 个 Chrome 端到端测试、Worker 类型检查与 5 个 Worker 测试。真实 OAuth、线上部署与真机性能尚未验收。
+- 游客按需读取仓库语言与历史。连接 GitHub Token 后可选择个人头像，并批量查询公开仓库和语言。Token 默认只保留在当前浏览器会话，选择记住后写入本地存储。贡献者和更早提交继续使用 REST。额度提示取自 GitHub 响应。
+- [数据测试](tests/api.test.ts) 使用模拟请求检查连接、过期和缓存。浏览器验收另查窄屏操作、禁用存储、无 WebGL 2 和切换星系后的状态。以当前检出的版本重新运行以下命令，线上发布和真机性能单独验收。
 
 ### 常用命令
 
@@ -130,8 +135,6 @@ npm.cmd run dev
 
 ```powershell
 npm.cmd run test:e2e -- --reporter=line
-npm.cmd --prefix worker run check
-npm.cmd --prefix worker test
 ```
 
 [README](README.md) 有部署与启动细节。浏览器测试模拟外部请求，须另行检查一次真实公开仓库。

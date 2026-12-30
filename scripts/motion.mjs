@@ -14,12 +14,23 @@ try {
     if (e.type() === 'error') errors.push(e.text())
   })
   const url = new URL(process.env.PREVIEW_URL || 'http://localhost:4173/')
-  url.searchParams.set('user', 'whitsats')
-  url.searchParams.set('repo', process.env.REPO || 'dsh-composer-pet')
+  // A deep link can render a preview of the chart while building its planets.
+  // FROM_BASE=1 exercises the first chart open without that preview.
+  const fromBase = process.env.FROM_BASE === '1'
+  if (!fromBase) {
+    url.searchParams.set('user', 'whitsats')
+    url.searchParams.set('repo', process.env.REPO || 'dsh-composer-pet')
+  }
   await page.goto(url.href)
-  await page.waitForSelector('.ready .launch')
+  if (fromBase) {
+    await page.waitForSelector('#cabinPin')
+    await page.locator('.cover-go').click()
+    await page.waitForSelector('.arrive-hero')
+  } else {
+    await page.waitForSelector('.ready .launch')
+  }
   await page.waitForTimeout(2200)
-  const results = await page.evaluate(async () => {
+  const results = await page.evaluate(async (fromBase) => {
     const frames = [],
       long = [],
       rows = []
@@ -40,6 +51,9 @@ try {
         button.click()
       }
       await wait(ms)
+      // Include a stall that crosses the end of the requested observation window.
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      long.push(...obs.takeRecords())
       const intervals = frames
         .map((f, i) => f - frames[i - 1])
         .filter((d, i) => frames[i] >= start && Number.isFinite(d))
@@ -53,21 +67,31 @@ try {
       })
     }
     await at('idle', null, 1200)
-    await at('next', '.next', 1300)
-    await at('prev', '.prev', 1400)
-    await at('flight', '.launch', 2460)
-    await at('archive', '.groundnav .gold', 1300)
-    await at('close', '.archive-top button', 1100)
-    await at('return', '.groundTop button', 1150)
-    await at('atlas', '.dock button', 800)
+    if (!fromBase) {
+      await at('next', '.next', 1300)
+      await at('prev', '.prev', 1400)
+      await at('flight', '.launch', 2460)
+      await at('archive', '.groundnav .gold', 1300)
+      await at('close', '.archive-top button', 1100)
+      await at('return', '.groundTop button', 1150)
+    }
+    await at('atlas', fromBase ? '.arrive-hero .gold' : '.dock button', 1800)
+    if (!document.querySelector('.atlas-world[aria-current]')) throw Error('Chart did not open')
     await at('exit atlas', '.atlas-x', 1100)
-    await at('second flight', '.launch', 2200)
-    await at('farewell', '.end', 1800)
-    await at('restart', '.goodbye .gold', 1150)
+    if (fromBase) {
+      await at('reopen atlas', '.arrive-hero .gold', 1000)
+      await at('exit again', '.atlas-x', 1100)
+    } else {
+      await at('second flight', '.launch', 2200)
+      await at('farewell', '.end', 1800)
+    }
+    await at('return to base', fromBase ? '.arrive-hero .glass' : '.goodbye .gold', 2200)
+    if (!document.querySelector('.cover-go') || !document.querySelector('#cabinPin')?.offsetWidth)
+      throw Error('Return to base did not finish')
     obs.disconnect()
     cancelAnimationFrame(raf)
     return rows
-  })
+  }, fromBase)
   console.log(url.href)
   console.table(results)
   if (errors.length) throw Error(errors.join('\n'))
