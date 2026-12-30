@@ -33,6 +33,11 @@
 .archive-hit:is(:hover, :focus-visible, [aria-pressed='true']) {
   z-index: 26;
 }
+/* Override global button:active { scale: 0.97 } — standalone CSS scale runs BEFORE transform: translate3d(x,y,0)
+   and would yank projected river/landmark hotspots 3% toward (0,0) top-left on pointer press. */
+.archive-hit:active:not(:disabled) {
+  scale: 1;
+}
 .archive-hit[id^='site-'][aria-pressed='true'] {
   box-shadow: none;
 }
@@ -205,6 +210,51 @@
   background: #bacdff10;
   border: 1px solid #c2d4ff60;
 }
+.archive-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px var(--pad);
+  background: #131b44;
+  border-bottom: 1px solid var(--line);
+}
+.archive-tab {
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--dim);
+  background: #ffffff08;
+  border: 1px solid transparent;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+.archive-tab small {
+  font-size: 11px;
+  font-weight: 750;
+  color: #93a4dc;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #0d133580;
+}
+.archive-tab:hover {
+  background: #ffffff14;
+  color: var(--ink);
+}
+.archive-tab.active {
+  background: linear-gradient(155deg, #3c4c96, #283673);
+  color: #ffeaad;
+  border-color: #ffe29266;
+  box-shadow: inset 0 1px 1px #ffffff24;
+}
+.archive-tab.active small {
+  color: #ffe28f;
+  background: #141c4599;
+}
 .archive-scroll {
   flex: 1;
   padding: 0 var(--pad) var(--pad);
@@ -256,7 +306,7 @@
   border-color: transparent;
 }
 .archive-people {
-  margin-top: 12px;
+  padding-top: 16px;
   scroll-margin-top: 12px;
   font-size: 12px;
   color: var(--dim);
@@ -614,6 +664,17 @@ canvas.crew-suit {
   }
   .archive-top {
     padding: 13px var(--pad) 11px;
+  }
+  .archive-tabs {
+    padding: 6px var(--pad);
+  }
+  .archive-tab {
+    min-height: 34px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .archive-people {
+    padding-top: 12px;
   }
   .archive-story {
     padding: 11px 0;

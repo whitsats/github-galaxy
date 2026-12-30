@@ -235,26 +235,10 @@ function CrewProfile({
   )
 }
 
-function Story({
-  repo,
-  login,
-  onTravel,
-  webgl,
-  reduce,
-  showCrew: show,
-  crew,
-  onShowCrew,
-  onMeetCrew,
-}: Props) {
-  const first = crew.sheet * sheetSize
-  const people = crew.matches.slice(first, first + sheetSize)
-  const crewRef = useRef<HTMLDivElement>(null)
+function Story({ repo, onTravel }: Props) {
   const source = link(repo.url),
     demo = link(repo.homepageUrl)
   const parent = repo.parent?.split('/')[0]
-  useEffect(() => {
-    if (show) crewRef.current?.scrollIntoView({ block: 'start' })
-  }, [show, crew.sheet, crew.all.length])
   return (
     <div className="archive-story">
       {(repo.isArchived || repo.isFork) && (
@@ -273,102 +257,106 @@ function Story({
         </div>
       )}
       <p>{repo.description || '作者暂未填写仓库简介。'}</p>
-      <div className="archive-actions">
-        {source && (
-          <a href={source} {...external}>
-            GitHub <ArrowUpRight size={16} />
-          </a>
-        )}
-        {demo && (
-          <a href={demo} {...external}>
-            项目主页 <ExternalLink size={14} />
-          </a>
-        )}
-        <button aria-expanded={show} onClick={() => onShowCrew(!show)}>
-          <UsersRound size={16} />
-          贡献者
-          <ChevronDown size={13} />
-        </button>
-      </div>
-      {show && (
-        <div ref={crewRef} className="archive-people" aria-live="polite">
-          {crew.status && <div role="status">{crew.status}</div>}
-          {(crew.more || crew.error) && (
-            <button className="crew-more" disabled={crew.busy} onClick={crew.fetchMore}>
-              {crew.error ? '重试' : '加载更多贡献者'}
-            </button>
+      {(source || demo) && (
+        <div className="archive-actions">
+          {source && (
+            <a href={source} {...external}>
+              GitHub <ArrowUpRight size={16} />
+            </a>
           )}
-          {crew.all.length > groupSize && (
-            <div className="crew-directory">
-              <input
-                type="search"
-                aria-label="查找贡献者"
-                value={crew.query}
-                onChange={(e) => crew.filter(e.target.value)}
-                placeholder={crew.more ? '在已加载名单中搜索' : '查找 GitHub 用户名'}
-              />
-              <span>
-                {crew.matches.length} 人{crew.more ? '+' : ''}
-              </span>
-              {crew.matches.length > sheetSize && (
-                <>
-                  <button
-                    aria-label="上一页贡献者"
-                    disabled={!first}
-                    onClick={() => crew.setSheet(crew.sheet - 1)}
-                  >
-                    <ChevronLeft size={15} />
-                  </button>
-                  <span>
-                    {crew.sheet + 1} / {Math.ceil(crew.matches.length / sheetSize)}
-                  </span>
-                  <button
-                    aria-label="下一页贡献者"
-                    disabled={first + sheetSize >= crew.matches.length}
-                    onClick={() => crew.setSheet(crew.sheet + 1)}
-                  >
-                    <ChevronRight size={15} />
-                  </button>
-                </>
-              )}
-            </div>
+          {demo && (
+            <a href={demo} {...external}>
+              项目主页 <ExternalLink size={14} />
+            </a>
           )}
-          {people.length ? (
-            <>
-              {people.some((person) => !person.isHost) && <span>点铭牌前往贡献者的宇宙</span>}
-              <div className="crew-lineup">
-                {people.map((person) => {
-                  const { login } = person
-                  const index = crew.seats.indexOf(person)
-                  return (
-                    <div key={login} className="crew-card">
-                      <CrewProfile
-                        person={person}
-                        seat={index % groupSize}
-                        webgl={webgl}
-                        reduce={reduce}
-                        onTravel={onTravel}
-                      />
-                      {onMeetCrew && index >= 0 && crew.seats.length > groupSize && (
-                        <button
-                          className="crew-meet"
-                          aria-label={'在室内见 @' + login}
-                          onClick={() => onMeetCrew(Math.floor(index / groupSize))}
-                        >
-                          在屋里见
-                        </button>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </>
-          ) : crew.searching ? (
-            '已加载的名单中未找到该用户。'
-          ) : null}
         </div>
       )}
       <Languages repo={repo} />
+    </div>
+  )
+}
+
+function CrewPanel({ onTravel, webgl, reduce, crew, onMeetCrew }: Props) {
+  const first = crew.sheet * sheetSize
+  const people = crew.matches.slice(first, first + sheetSize)
+  return (
+    <div className="archive-people" aria-live="polite">
+      {crew.status && <div role="status">{crew.status}</div>}
+      {(crew.more || crew.error) && (
+        <button className="crew-more" disabled={crew.busy} onClick={crew.fetchMore}>
+          {crew.error ? '重试' : '加载更多贡献者'}
+        </button>
+      )}
+      {crew.all.length > groupSize && (
+        <div className="crew-directory">
+          <input
+            type="search"
+            aria-label="查找贡献者"
+            value={crew.query}
+            onChange={(e) => crew.filter(e.target.value)}
+            placeholder={crew.more ? '在已加载名单中搜索' : '查找 GitHub 用户名'}
+          />
+          <span>
+            {crew.matches.length} 人{crew.more ? '+' : ''}
+          </span>
+          {crew.matches.length > sheetSize && (
+            <>
+              <button
+                aria-label="上一页贡献者"
+                disabled={!first}
+                onClick={() => crew.setSheet(crew.sheet - 1)}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span>
+                {crew.sheet + 1} / {Math.ceil(crew.matches.length / sheetSize)}
+              </span>
+              <button
+                aria-label="下一页贡献者"
+                disabled={first + sheetSize >= crew.matches.length}
+                onClick={() => crew.setSheet(crew.sheet + 1)}
+              >
+                <ChevronRight size={15} />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {people.length ? (
+        <>
+          {people.some((person) => !person.isHost) && <span>点铭牌前往贡献者的宇宙</span>}
+          <div className="crew-lineup">
+            {people.map((person) => {
+              const { login } = person
+              const index = crew.seats.indexOf(person)
+              return (
+                <div key={login} className="crew-card">
+                  <CrewProfile
+                    person={person}
+                    seat={index % groupSize}
+                    webgl={webgl}
+                    reduce={reduce}
+                    onTravel={onTravel}
+                  />
+                  {onMeetCrew && index >= 0 && crew.seats.length > groupSize && (
+                    <button
+                      className="crew-meet"
+                      aria-label={'在室内见 @' + login}
+                      onClick={() => onMeetCrew(Math.floor(index / groupSize))}
+                    >
+                      在屋里见
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </>
+      ) : crew.searching ? (
+        <p className="archive-muted">已加载的名单中未找到该用户。</p>
+      ) : !crew.status && !crew.error && !crew.more ? (
+        <p className="archive-muted">暂无可展示的公开贡献者记录。</p>
+      ) : null}
     </div>
   )
 }
@@ -673,6 +661,7 @@ function Timeline({ repo, login, time, setTime, loading, onExpand, onVisitGate }
 
 export default function Archive(props: Props) {
   const closeRef = useRef<HTMLButtonElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const last = document.activeElement
     closeRef.current?.focus({ preventScroll: true })
@@ -680,6 +669,9 @@ export default function Archive(props: Props) {
       if (last instanceof HTMLElement && last.isConnected) last.focus({ preventScroll: true })
     }
   }, [])
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 })
+  }, [props.showCrew, props.repo.url])
   return (
     <aside
       className="archive"
@@ -709,9 +701,46 @@ export default function Archive(props: Props) {
           <X size={20} />
         </button>
       </div>
-      <div className="archive-scroll" key={props.repo.url}>
-        <Story {...props} />
-        <Timeline {...props} />
+      <div className="archive-tabs" role="tablist" aria-label="星球档案馆分区">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!props.showCrew}
+          className={'archive-tab' + (!props.showCrew ? ' active' : '')}
+          onClick={() => props.onShowCrew(false)}
+        >
+          <History size={15} />
+          <span>仓库时间线</span>
+          {props.repo.events.length > 0 && <small>{props.repo.events.length}</small>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.showCrew}
+          className={'archive-tab' + (props.showCrew ? ' active' : '')}
+          onClick={() => props.onShowCrew(true)}
+        >
+          <UsersRound size={15} />
+          <span>贡献者</span>
+          {props.crew.all.length > 0 && (
+            <small>
+              {props.crew.all.length}
+              {props.crew.more ? '+' : ''}
+            </small>
+          )}
+        </button>
+      </div>
+      <div ref={scrollRef} className="archive-scroll" key={props.repo.url}>
+        {props.showCrew ? (
+          <div role="tabpanel" aria-label="贡献者">
+            <CrewPanel {...props} />
+          </div>
+        ) : (
+          <div role="tabpanel" aria-label="仓库时间线">
+            <Story {...props} />
+            <Timeline {...props} />
+          </div>
+        )}
       </div>
     </aside>
   )

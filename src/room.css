@@ -105,6 +105,11 @@
   color: #412817;
   background: #ffe292;
 }
+/* Override global button:active { scale: 0.97 } — standalone CSS scale runs BEFORE transform: translate3d(x,y,0)
+   and would yank projected labels 3% toward (0,0) top-left on pointer press. */
+:is(.room-stop, .room-name):active:not(:disabled) {
+  scale: 1;
+}
 .room-help {
   bottom: max(19px, env(safe-area-inset-bottom));
   font-size: 13px;
