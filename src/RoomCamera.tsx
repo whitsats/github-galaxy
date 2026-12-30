@@ -23,7 +23,7 @@ type Props = { visit: RoomVisit; data: SceneProps; player: { x: number; z: numbe
 export function RoomCamera({ visit, data, player }: Props) {
   const { w, h } = data.ui
   const { input, reduce } = data
-  const camera = useMemo(() => new T.PerspectiveCamera(39, 1, 1, 6000), [])
+  const camera = useMemo(() => new T.PerspectiveCamera(39, 1, 150, 3800), [])
   const state = useMemo(() => ({ yaw: 0.34, pitch: 0.46, focus: 0, scratch: new T.Vector3() }), [])
   const get = useThree((s) => s.get)
   const set = useThree((s) => s.set)
@@ -125,7 +125,9 @@ export function RoomCamera({ visit, data, player }: Props) {
       if (i) gap = Math.min(gap, (Math.abs(p.x - prior) * w) / 2 - 6)
       prior = p.x
     }
-    for (let i = 0; i < count; i++) pin('companion-' + i, crewX(i, count), 0.99, crewZ, 16, gap)
+    for (let i = 0; i < count; i++) {
+      pin('companion-' + i, crewX(i, count), 0.99, crewZ, visit.members[i].isHost ? 23 : 16, gap)
+    }
   })
   return null
 }

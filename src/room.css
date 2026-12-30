@@ -75,9 +75,29 @@
   border-color: #8bf8dd99;
   background: #193d55ed;
 }
-.room-name span {
+.room-handle {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.room-handle span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.room-overlay .room-host {
+  background: #50321ded;
+  border-color: #ffb161;
+  color: #ffe4ad;
+  flex-direction: column;
+  padding-inline: 4px;
+}
+.room-host small {
+  color: #ffbf76;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.room-host:hover small {
+  color: #793a12;
 }
 .room-stop:hover,
 .room-stop[data-near='true'],
@@ -207,6 +227,12 @@ main.indoors:not(.reduced) .room-overlay {
     font-size: 11px;
     padding: 5px 7px;
   }
+  .room-overlay .room-name {
+    padding-inline: 4px;
+  }
+  .room-overlay .room-host {
+    padding-inline: 2px;
+  }
   .room-stop svg {
     display: none;
   }
@@ -231,9 +257,6 @@ main.indoors:not(.reduced) .room-overlay {
   .crew-switch button,
   .crew-switch select {
     padding-inline: 5px;
-  }
-  .room-overlay .room-name {
-    padding-inline: 4px;
   }
   .room-help:has(.room-camera) span {
     display: none;

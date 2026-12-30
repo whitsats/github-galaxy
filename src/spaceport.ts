@@ -455,6 +455,51 @@ function observatorySky(cabin: T.Group) {
   }
 }
 
+// This shallow interior stays in the cabin's static batches during the camera push.
+// Keep the view through the arch open until the full collection room takes over.
+function cabinEntrance(door: T.Group) {
+  const arch = new T.Shape()
+  arch.moveTo(-0.124, 0)
+  arch.lineTo(-0.124, 0.39)
+  arch.lineTo(0, 0.432)
+  arch.lineTo(0.124, 0.39)
+  arch.lineTo(0.124, 0)
+  arch.lineTo(0.088, 0)
+  arch.lineTo(0.088, 0.285)
+  arch.bezierCurveTo(0.088, 0.368, -0.088, 0.368, -0.088, 0.285)
+  arch.lineTo(-0.088, 0)
+  arch.closePath()
+  const jamb = new T.ExtrudeGeometry(arch, {
+    depth: 0.075,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+  })
+  part(door, jamb, wood, [0, 0, -0.036])
+  round(door, '#633a34', [0, 0.2, -0.23], [0.31, 0.4, 0.018])
+  round(door, '#c8824e', [0, 0.008, -0.092], [0.19, 0.018, 0.27], 0.004)
+  round(door, navy, [0, 0.018, -0.088], [0.129, 0.007, 0.25], 0.003)
+  for (const s of [-1, 1]) {
+    round(door, deepNavy, [s * 0.102, 0.2, -0.13], [0.025, 0.4, 0.21])
+    round(door, gold, [s * 0.055, 0.022, -0.088], [0.005, 0.003, 0.244], 0.001)
+  }
+  // The ringed planet echoes the large window over the collection shelves.
+  round(door, '#24244e', [0, 0.189, -0.208], [0.19, 0.205, 0.019], 0.009, shine)
+  round(door, warmWood, [0, 0.081, -0.193], [0.19, 0.014, 0.048], 0.004)
+  const planet = joint(door, 0.012, 0.19, -0.118)
+  planet.rotation.z = 0.3
+  egg(planet, '#fc9260', [0, 0, 0], [0.036, 0.036, 0.036], satin)
+  part(planet, new T.TorusGeometry(0.057, 0.004, 6, 24), amber, [0, 0, 0], shine).rotation.x = 1.44
+  for (const [x, y] of [
+    [-0.057, 0.238],
+    [0.061, 0.146],
+    [0.035, 0.268],
+    [-0.025, 0.112],
+  ]) {
+    part(door, new T.ShapeGeometry(starShape(0.009)), '#bdefff', [x, y, -0.193], shine)
+  }
+}
+
 /** Collection cabin with a rooftop observatory and two display windows. */
 function buildCollectionCabin() {
   const cabin = new T.Group()
@@ -468,8 +513,12 @@ function buildCollectionCabin() {
   round(cabin, mint, [0, 0.028, 0.525], [0.23, 0.014, 0.115], 0.006, shine)
 
   // Warm cream rounded cottage body + timber vertical pilasters for miniature craftsmanship
-  cylinder(cabin, ivory, [0, 0.295, 0], 0.422, 0.445, 0.448)
-  rim(cabin, '#e2be8a', 0.12, 0.448, 0.014)
+  const gap = 0.24
+  const arc = 2 * (PI - gap)
+  const wall = new T.CylinderGeometry(0.422, 0.448, 0.445, 76, 1, true, gap, arc)
+  part(cabin, wall, ivory, [0, 0.295, 0], satin)
+  const trim = new T.TorusGeometry(0.448, 0.014, 10, 56, arc).rotateZ(PI / 2 + gap)
+  part(cabin, trim, '#e2be8a', [0, 0.12, 0], satin).rotation.x = PI / 2
   rim(cabin, navy, 0.505, 0.43, 0.024)
   for (let i = 0; i < 8; i++) {
     const a = (i * 2 * PI) / 8 + PI / 8
@@ -480,7 +529,9 @@ function buildCollectionCabin() {
   // Scalloped double eaves + starry observatory dome roof with meridian ribs & cupola crown
   cylinder(cabin, '#f5d292', [0, 0.525, 0], 0.495, 0.046, 0.525)
   rim(cabin, gold, 0.52, 0.515, 0.022)
-  egg(cabin, '#364d80', [0, 0.55, 0], [0.455, 0.365, 0.455], satin)
+  // End the dome at the eaves, leaving the volume below clear of the roof.
+  const roof = new T.SphereGeometry(1, 48, 16, 0, 2 * PI, 0, PI / 2)
+  part(cabin, roof.scale(0.455, 0.365, 0.455), '#364d80', [0, 0.55, 0], satin)
   rim(cabin, gold, 0.568, 0.452, 0.016)
   observatorySky(cabin)
   // Observatory dome meridian ribs & golden skylight band
@@ -501,10 +552,7 @@ function buildCollectionCabin() {
 
   // Warm glowing arched doorway + pitched porch awning canopy
   const door = joint(cabin, 0, 0.075, 0.424)
-  round(door, wood, [0, 0.155, 0], [0.245, 0.31, 0.078], 0.026)
-  egg(door, wood, [0, 0.31, 0], [0.122, 0.084, 0.04], satin)
-  round(door, '#ffefac', [0, 0.155, 0.039], [0.18, 0.266, 0.006], 0.003, shine)
-  egg(door, '#ffefac', [0, 0.285, 0.039], [0.088, 0.063, 0.004], shine)
+  cabinEntrance(door)
   const hinge = joint(cabin, -0.091, 0.075, 0.471)
   round(hinge, warmGlow, [0.091, 0.155, 0], [0.182, 0.268, 0.008], 0.004, shine)
   egg(hinge, warmGlow, [0.091, 0.285, 0], [0.09, 0.066, 0.005], shine)

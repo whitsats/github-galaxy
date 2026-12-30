@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { contributorPage, type Contributor } from './api'
 import type { Repo } from './model'
+import { rosterFor } from './roster'
+export { crewTrim, type RosterMember } from './roster'
 
 export const groupSize = 3
 export const sheetSize = 9
@@ -11,8 +13,10 @@ export function useRoster(
   repo: Repo | undefined,
   generation: number,
   signedIn: boolean,
+  avatarUrl: string | undefined,
+  isSelfGalaxy: boolean,
 ) {
-  const key = [repo?.url, generation, repo?.isEmpty, signedIn].join('|')
+  const key = [repo?.url, generation, repo?.isEmpty, signedIn, isSelfGalaxy].join('|')
   const [list, setList] = useState({ key, members: [] as Contributor[], loaded: 0, more: false })
   const [request, setRequest] = useState(1)
   const [retry, setRetry] = useState(0)
@@ -47,8 +51,11 @@ export function useRoster(
       })
     return () => ctrl.abort()
   }, [active, login, key, list.key, list.loaded, request, retry])
-  const all = list.key === key ? list.members : []
-  const members = all.slice(group * groupSize, (group + 1) * groupSize)
+  const { all, seats } = useMemo(
+    () => rosterFor(list.key === key ? list.members : [], login, avatarUrl, isSelfGalaxy),
+    [list, key, login, avatarUrl, isSelfGalaxy],
+  )
+  const members = seats.slice(group * groupSize, (group + 1) * groupSize)
   const term = query.trim().replace(/^@/, '').toLowerCase()
   const matches = term ? all.filter((m) => m.login.toLowerCase().includes(term)) : all
   const searching = term.length > 0
@@ -57,11 +64,12 @@ export function useRoster(
     ? '正在呼叫贡献者…'
     : error
       ? '暂时无法联络同行者，可重试'
-      : !all.length && !list.more
+      : !seats.length && !list.more
         ? '还没有其他公开贡献者'
         : ''
   return {
     members,
+    seats,
     all,
     status,
     busy,

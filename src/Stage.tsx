@@ -78,6 +78,7 @@ export type SceneProps = {
   input: Motion
   avatar: string
   visitor?: string
+  isSelfGalaxy?: boolean
   /** Previous universe host standing on the Star Port to wave you off on cover / depart. */
   sender?: { login: string; avatarUrl: string } | null
   /** Timestamp of the latest face pick so the Base astronaut plays a happy showcase bounce. */
@@ -547,6 +548,12 @@ function Landscape({
     w = ui.w
   const { planet, undergrowth } = model
   const theme = themeOf(recipe)
+  // Reframe the single traveler without changing the landing pad, collision
+  // checks or guided walks, all of which use the same reserved surface spot.
+  const soloOffset = useMemo(
+    () => (props.isSelfGalaxy ? walkerSpot(theme, false).x : 0),
+    [props.isSelfGalaxy, theme],
+  )
   const pad = useMemo(() => (main ? landingPad(recipe, planet) : null), [planet, main])
   const padQuat = useMemo(() => (pad ? padBasis(pad) : null), [pad])
   const cluster = useMemo(
@@ -606,7 +613,6 @@ function Landscape({
       proposedQ: new T.Quaternion(),
       stepQ: new T.Quaternion(),
       fixQ: new T.Quaternion(),
-      photoQ: new T.Quaternion(),
       photoCenterQ: new T.Quaternion(),
       photoAim: new T.Quaternion(),
       photoMid: v(),
@@ -718,13 +724,20 @@ function Landscape({
     let targetR: number
     let targetHeight: number
     if (photoActive && pCam) {
-      // Build an exact orthonormal leveling rotation from the two astronauts' real surface spots:
-      // midpoint maps to x = 0 (photoCentered), and the line between them maps strictly horizontal (1, 0, 0)
-      // so both astronauts always stand at the exact same screen height even beside rockets/trees.
       const pYaw = pCam.yaw
       const pPitch = clamp(pCam.pitch, -0.34, 0.36)
       const pZoom = clamp(pCam.zoom, 0.85, 2.25)
-      if (crewPosRef.current.ready) {
+      if (props.isSelfGalaxy) {
+        // Preserve the walking orientation and use the actual planted feet as
+        // the orbit pivot, even if a tree or the rocket shifted the standing spot.
+        if (crewPosRef.current.ready)
+          scratch.worldSpot.copy(crewPosRef.current.explorer).applyQuaternion(motion.current.rotation)
+        else walkerSpot(theme, false, scratch.worldSpot)
+        scratch.photoCenterQ
+          .setFromUnitVectors(scratch.worldSpot, scratch.photoCentered)
+          .multiply(motion.current.rotation)
+      } else if (crewPosRef.current.ready) {
+        // Level the pair along their shared tangent and center the midpoint.
         const E = crewPosRef.current.explorer
         const P = crewPosRef.current.pilot
         scratch.photoMid.copy(E).add(P).normalize()
@@ -740,24 +753,19 @@ function Landscape({
           scratch.photoMatB.makeBasis(right, scratch.photoCentered, scratch.photoCamFwd)
           scratch.photoMatB.multiply(scratch.photoMatA)
           scratch.photoCenterQ.setFromRotationMatrix(scratch.photoMatB)
-          scratch.stepQ.setFromAxisAngle(scratch.photoCentered, pYaw)
-          scratch.photoAim
-            .setFromAxisAngle(right, pPitch)
-            .multiply(scratch.stepQ)
-            .multiply(scratch.photoCenterQ)
-            .normalize()
         }
       } else {
         walkerSpot(theme, false, scratch.worldSpot)
-        scratch.photoCenterQ.setFromUnitVectors(scratch.worldSpot, scratch.photoLeft)
-        scratch.stepQ.setFromAxisAngle(scratch.photoCentered, pYaw)
-        scratch.photoAim
-          .setFromAxisAngle(right, pPitch)
-          .multiply(scratch.stepQ)
-          .multiply(scratch.photoCenterQ)
+        scratch.photoCenterQ
+          .setFromUnitVectors(scratch.worldSpot, scratch.photoLeft)
           .multiply(motion.current.rotation)
-          .normalize()
       }
+      scratch.stepQ.setFromAxisAngle(scratch.photoCentered, pYaw)
+      scratch.photoAim
+        .setFromAxisAngle(right, pPitch)
+        .multiply(scratch.stepQ)
+        .multiply(scratch.photoCenterQ)
+        .normalize()
       scratch.pos.copy(scratch.photoCentered).multiplyScalar(1.06).applyAxisAngle(right, pPitch)
       targetR = range * pZoom
       targetX = w * 0.5 - scratch.pos.x * targetR
@@ -766,7 +774,7 @@ function Landscape({
       const targetY = h * 0.555 + range * look.y
       const sideFlight = !!flight && !main && !retiring
       const exit = sideFlight ? 1 - flight.orbit : show ? 0 : 1
-      targetX = ox + (w * 0.5 - ox) * advance + (slot - 1) * w * 0.16 * exit
+      targetX = ox + (w * 0.5 - soloOffset * range - ox) * advance + (slot - 1) * w * 0.16 * exit
       targetR = sideFlight ? r * flight.orbit : show ? r + (range - r) * advance : 0
       targetHeight = oy + (targetY - oy) * advance
     }
@@ -1160,7 +1168,6 @@ const BASE_WALK_OBSTACLES: readonly [number, number, number][] = [
   [BASE_CABIN_POS[0], BASE_CABIN_POS[2], 0.64], // 3D 收集小屋
   [-0.22, -0.72, 0.25], // Brass telescope
   [0.34, -0.74, 0.27], // Rear park bench
-  [0.66, 0.3, 0.3], // W-cap bird
   [1.14, 0.5, 0.24], // </> signpost
   [-0.56, -0.52, 0.2], // Rear planter
   [0.98, -0.56, 0.2], // Back-right planter
@@ -1169,10 +1176,12 @@ const BASE_WALK_OBSTACLES: readonly [number, number, number][] = [
 function clampBaseWalk(rawX: number, rawZ: number): [number, number] {
   let x = rawX
   let z = rawZ
-  const onBridge = x > 1.06 && Math.abs(z + 0.02) < 0.34
+  // Narrow the path gradually so a straight walk from spawn eases onto the bridge.
+  const onBridge = x > 0.85 && Math.abs(z + 0.02) < 0.34
   if (onBridge) {
-    x = clamp(x, 1.06, 1.44)
-    z = clamp(z, -0.15, 0.11)
+    x = Math.min(x, 1.44)
+    const width = 0.34 - 0.21 * easeInterval(x, 0.85, 1.25)
+    z = clamp(z, -0.02 - width, -0.02 + width)
   } else {
     const rx = 1.34
     const rz = 0.72
@@ -1223,7 +1232,10 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
   } = props
   const ship = useModel(createShip, [])
   const bird = useMemo(createBird, [])
-  const pilot = useMemo(() => createAstronaut(avatar), [avatar])
+  const pilot = useMemo(
+    () => (props.isSelfGalaxy ? null : createAstronaut(avatar)),
+    [avatar, props.isSelfGalaxy],
+  )
   // Always render the explorer in the signature teal Visitor suit so YOU are clearly distinct from every Host.
   const traveler = useMemo(() => createAstronaut(visitor, { visitor: true, chart: true }), [visitor])
   // Reuse existing `pilot` when the sending host is the current galaxy owner (avoids rebuilding the 3D mesh on takeoff!).
@@ -1233,7 +1245,12 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
   )
   const senderActor = sender?.avatarUrl ? (sender.avatarUrl === avatar ? pilot : extraSender) : null
   useEffect(() => () => release(bird.root), [bird])
-  useEffect(() => () => release(pilot.root), [pilot])
+  useEffect(
+    () => () => {
+      if (pilot) release(pilot.root)
+    },
+    [pilot],
+  )
   useEffect(() => () => release(traveler.root), [traveler])
   useEffect(() => {
     if (!extraSender) return
@@ -1352,7 +1369,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
     basePort.hinge.rotation.y =
       props.room?.entering == null
         ? 0
-        : -1.52 * easeInterval((performance.now() - props.room.entering) / entryMs, 0, 0.82)
+        : -1.86 * easeInterval((performance.now() - props.room.entering) / entryMs, 0, 0.74)
     if (props.room) return
     const t = reduce ? 0 : clock.elapsedTime,
       now = performance.now(),
@@ -1661,14 +1678,21 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
     const bw = baseWalk.current
     const faceHappy = cover && facePop > 0 && now - facePop < 1350
     const birdTapped = cover && bw.birdPop > 0 && now - bw.birdPop < 1400
+    // The bird yields to the walker, never the other way round. Use distance
+    // so reversing direction or stopping under the bird is seamless.
+    const clearance = 1 - easeInterval(Math.hypot(bw.x - baseBirdLx, bw.z - birdLz), 0.29, 0.63)
+    const boarding = dep && bw.departStartX < baseBirdLx ? easeInterval(dep.board, 0, 0.24) : 0
+    const rise = useBaseModel ? Math.max(clearance, boarding) : 0
+    const baseBirdZ = birdLz - 0.18 * rise
+    const lift = rise * (0.62 + bw.jumpY * 0.72) * dockSize
 
     if (departing && dep) {
       const follow = dep.birdFollow
       const depBirdLx = useBaseModel ? baseBirdLx : bw.departBirdLx
-      const depBirdLz = useBaseModel ? birdLz : bw.departBirdLz
+      const depBirdLz = useBaseModel ? baseBirdZ : bw.departBirdLz
       const startX = toPortX(depBirdLx)
-      const startY = toPortY(0, depBirdLz) + dock.current.position.y
-      const cheerHop = follow < 0.02 ? Math.abs(sin(t * 9.5)) * dockSize * 0.05 : 0
+      const startY = toPortY(0, depBirdLz) + dock.current.position.y + lift
+      const cheerHop = follow < 0.02 ? (1 - rise) * Math.abs(sin(t * 9.5)) * dockSize * 0.05 : 0
       bird.root.visible = follow < 0.99
       bird.root.position.set(
         startX + follow * w * 0.46,
@@ -1681,7 +1705,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
         follow > 0.02 ? -0.18 : -0.04,
       )
       bird.root.scale.setScalar(birdPortScale * (1 - 0.35 * follow) * Math.max(0.01, arrivalDock + follow))
-      bird.update(t, follow > 0.02 ? 'fly' : 'idle')
+      bird.update(t, follow > 0.02 || rise > 0.05 ? 'fly' : 'idle')
     } else if (arrive && arr) {
       // Welcome ('arrive'): bird glides down alongside the rocket, settles beside you & bounces happily!
       const land = arr.birdLand
@@ -1705,7 +1729,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
       bird.update(t, rem > 0.04 ? 'fly' : 'idle')
     } else if (inPort) {
       const lx = useBaseModel ? baseBirdLx : byeBirdLx
-      const lz = useBaseModel ? birdLz : byeBirdLz
+      const lz = useBaseModel ? baseBirdZ : byeBirdLz
       const happyHop =
         !reduce && (faceHappy || birdTapped)
           ? Math.abs(sin(((now - Math.max(facePop, bw.birdPop)) / 1000) * 9.5)) * dockSize * 0.045
@@ -1713,7 +1737,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
       bird.root.visible = arrivalDock > 0.002
       bird.root.position.set(
         toPortX(lx) * arrivalDock,
-        toPortY(0, lz) * arrivalDock + dock.current.position.y + happyHop,
+        (toPortY(0, lz) + lift) * arrivalDock + dock.current.position.y + happyHop * (1 - rise),
         toPortZ(0, lz) * arrivalDock,
       )
       // Turn to the camera for the greeting, then resume watching the walker.
@@ -1722,7 +1746,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
       bw.birdFacing = reduce ? 0 : T.MathUtils.damp(bw.birdFacing, greet ? 1 : 0, 12, step)
       bird.root.rotation.set(0.026, useBaseModel ? lookAtWalker * (1 - bw.birdFacing) : -0.76, 0.04)
       bird.root.scale.setScalar(birdPortScale * arrivalDock)
-      bird.update(t, bye || birdTapped ? 'wave' : 'idle')
+      bird.update(t, rise > 0.05 ? 'fly' : bye || birdTapped ? 'wave' : 'idle')
     } else {
       if (flying && flight) {
         a.birdAway = Math.max(a.birdAway, flight.bird)
@@ -1780,7 +1804,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
       const deckScale = dockSize * arrivalDock
       const relativeY = (y: number) => (y - dock.current.position.y) / deckScale
       if (bird.root.visible) {
-        const z = departing && !useBaseModel ? bw.departBirdLz : useBaseModel || arrive ? birdLz : byeBirdLz
+        const z = useBaseModel ? baseBirdZ : departing ? bw.departBirdLz : arrive ? birdLz : byeBirdLz
         const x = bird.root.position.x / deckScale - portShiftX / dockSize
         const lift = Math.max(0, relativeY(bird.root.position.y) - toPortY(0, z) / dockSize)
         const weight = (1 - easeInterval(lift, 0, 0.33)) / (1 + 6 * lift)
@@ -1798,7 +1822,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
       }
 
       if (cover || departing) {
-        pilot.root.visible = false
+        if (pilot) pilot.root.visible = false
         const hasSender = !!senderActor
         const boardProgress = dep ? dep.board : 0
         const boardGone = dep ? dep.boarded : 0
@@ -1952,7 +1976,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
           senderActor.update(t, 'wave')
           shade.suit(senderActor.legs, -0.62, plazaLz, senderActor.root.rotation.y, 0.28, hop / dockSize)
         }
-      } else {
+      } else if (pilot) {
         // Distinct choreography for Welcome ('arrive') vs Farewell ('bye'):
         // - Welcome ('arrive'): Host stands close to center cheering joyfully, YOU meet them in the middle!
         // - Farewell ('bye'): Host stands back on the left plaza waving goodbye, while YOU & W-cap bird
@@ -2054,7 +2078,7 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
             baseWalk.current.target = { x: tx, z: tz }
           }}
         />
-        <primitive object={pilot.root} />
+        {pilot && <primitive object={pilot.root} />}
         <primitive object={traveler.root} />
         {extraSender && <primitive object={extraSender.root} />}
       </group>
@@ -2067,7 +2091,17 @@ function Travelers({ props, beacon }: { props: SceneProps; beacon: React.RefObje
           onBaseBirdTap?.()
         }}
       />
-      <primitive object={ship} />
+      <primitive
+        object={ship}
+        onClick={
+          phase === 'cover'
+            ? (e: { stopPropagation: () => void }) => {
+                e.stopPropagation()
+                baseWalk.current.target = { x: 1.38, z: -0.02 }
+              }
+            : undefined
+        }
+      />
     </>
   )
 }
@@ -2150,11 +2184,9 @@ function Scene({ data }: { data: SceneProps }) {
           )}
         <Travelers props={data} beacon={beacon} />
       </group>
-      {data.room && (
+      {(data.phase === 'cover' || data.phase === 'walk') && (
         <Suspense fallback={null}>
-          <group visible={data.time < 0 && data.room.entering == null}>
-            <Interior visit={data.room} data={data} />
-          </group>
+          <Interior data={data} />
         </Suspense>
       )}
     </>

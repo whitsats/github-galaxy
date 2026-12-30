@@ -662,7 +662,7 @@ export function createAstronaut(
 ): Mascot & {
   legs: T.Group[]
   elbows: T.Group[]
-  setPortrait: (url?: string) => (() => void) | undefined
+  setPortrait: ReturnType<typeof fitHelmet>['setPortrait']
 } {
   const root = new T.Group()
   const ivory = '#fff3db',

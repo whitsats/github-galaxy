@@ -1,5 +1,4 @@
 import { catmull3D, clamp, projectGalaxy, type GalaxyCamera } from './galaxy3d'
-import type { Theme } from './model'
 
 type Cloud = {
   gx: number
@@ -384,7 +383,7 @@ export function prepareGalaxy(w: number, h: number, seed: number) {
   return cachedDeepSpace.canvas
 }
 
-const haloColors = { forest: '#59d9af', peach: '#fa998e', ice: '#75abfe', current: '#ffdc5f' }
+const haloColors = { forest: '#59d9af', peach: '#fa998e', ice: '#75abfe', current: '#ffdc5f', home: '#59fff1' }
 const halos: Partial<Record<keyof typeof haloColors, HTMLCanvasElement>> = {}
 
 export class GalaxyRenderer {
@@ -630,7 +629,7 @@ export class GalaxyRenderer {
     ctx.globalAlpha = 1
   }
 
-  drawHalo(x: number, y: number, diameter: number, key: Theme | 'current') {
+  drawHalo(x: number, y: number, diameter: number, key: keyof typeof haloColors) {
     const radius = diameter * 0.82
     if (x < -radius || x > this.w + radius || y < -radius || y > this.h + radius) return
     const sprite = (halos[key] ??= makeStamp(haloColors[key], 0.55))

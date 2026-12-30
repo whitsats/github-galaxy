@@ -1,4 +1,4 @@
-import type { Contributor } from './api'
+import type { RosterMember } from './roster'
 
 export type RoomKind = 'cabin' | 'archive'
 export const entryMs = 460
@@ -32,7 +32,7 @@ export function crewX(i: number, total: number) {
 export type RoomVisit = {
   kind: RoomKind
   closeUp: boolean
-  members: Contributor[]
+  members: RosterMember[]
   onTravel: (login: string) => void
   onExhibit: (id: Exhibit) => void
   onNear: (id?: Exhibit) => void

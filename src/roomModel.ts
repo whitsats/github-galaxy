@@ -80,29 +80,41 @@ function floor(g: T.Group, archive: boolean) {
       box(g, i ? light : mint, [s * (2.1 + 0.63 * i), -0.083, 2.601], [0.39, 0.045, 0.014], 0, shine)
     }
   }
-  const rug = joint(g, 0, 0.001, 0.54)
+  // Batch the seven planar layers separately from the shadow-casting floor.
+  // Their world heights are 0.002 ... 0.014, below ContactShadows at 0.019.
+  const layer = 0.002
+  const rug = new T.Group()
+  rug.name = 'compass-rug'
+  rug.position.set(0, layer, 0.54)
   rug.rotation.x = -PI / 2
   const edge = archive ? '#3e9ea9' : '#edb566'
   const face = archive ? '#203c62' : '#265572'
   disc(rug, ink, [0, 0, 0], 1, matte).scale.set(2.7, 1.52, 1)
-  disc(rug, edge, [0, 0, 0.001], 1, matte).scale.set(2.65, 1.47, 1)
-  disc(rug, face, [0, 0, 0.002], 1, matte).scale.set(2.57, 1.4, 1)
+  disc(rug, edge, [0, 0, layer], 1, matte).scale.set(2.65, 1.47, 1)
+  disc(rug, face, [0, 0, layer * 2], 1, matte).scale.set(2.57, 1.4, 1)
   for (const r of [0.83, 1, 1.26]) {
-    part(rug, new T.RingGeometry(r - 0.018, r, 80), edge, [0, 0, 0.003], matte).scale.x = r > 1 ? 1.9 : 1
+    part(rug, new T.RingGeometry(r - 0.018, r, 80), edge, [0, 0, layer * 3], matte).scale.x =
+      r > 1 ? 1.9 : 1
   }
   for (let i = 0; i < 16; i++) {
     const a = (i * PI) / 8
     const star = i % 4 === 0
-    spark(rug, star ? light : edge, [1.09 * sin(a), 1.09 * cos(a), 0.004], star ? 0.12 : 0.056)
-    if (i % 8 !== 0) disc(rug, edge, [2.29 * sin(a), 1.19 * cos(a), 0.004], 0.025)
+    spark(rug, star ? light : edge, [1.09 * sin(a), 1.09 * cos(a), layer * 4], star ? 0.12 : 0.056)
+    if (i % 8 !== 0) disc(rug, edge, [2.29 * sin(a), 1.19 * cos(a), layer * 4], 0.025)
   }
   for (const s of [-1, 1]) {
-    spark(rug, edge, [s * 1.84, 0.1, 0.004], 0.17)
-    spark(rug, light, [s * 1.55, -0.24, 0.004], 0.08)
+    spark(rug, edge, [s * 1.84, 0.1, layer * 4], 0.17)
+    spark(rug, light, [s * 1.55, -0.24, layer * 4], 0.08)
   }
-  spark(rug, edge, [0, 0, 0.004], 0.75, 8)
-  spark(rug, light, [0, 0, 0.005], 0.68)
-  disc(rug, face, [0, 0, 0.006], 0.111)
+  spark(rug, edge, [0, 0, layer * 4], 0.75, 8)
+  spark(rug, light, [0, 0, layer * 5], 0.68)
+  disc(rug, face, [0, 0, layer * 6], 0.111)
+  collapseStatic(rug)
+  for (const patch of rug.children) {
+    patch.castShadow = false
+    patch.receiveShadow = true
+  }
+  return rug
 }
 
 function planet(g: T.Group, p: XYZ, r: number, color: string, band: string) {
@@ -446,13 +458,18 @@ function displays(g: T.Group, archive: boolean) {
   }
 }
 
-export function createRoomModel(kind: 'cabin' | 'archive') {
+// Yield between assemblies so the door can keep moving while the room is built.
+export function* prepareRoomModel(kind: 'cabin' | 'archive') {
   const room = new T.Group()
   const archive = kind === 'archive'
-  floor(room, archive)
+  const rug = floor(room, archive)
+  yield
   wall(room, archive)
+  yield
   alcoves(room, archive)
+  yield
   const exhibits = displays(room, archive)
+  yield
   collapseStatic(room)
   for (const { piece } of exhibits.pieces) room.add(piece)
   room.traverse((part) => {
@@ -468,5 +485,6 @@ export function createRoomModel(kind: 'cabin' | 'archive') {
       color.setXYZ(i, color.getX(i) * dim, color.getY(i) * dim, color.getZ(i) * dim)
     }
   })
+  room.add(rug)
   return Object.assign(room, { animate: exhibits.animate })
 }

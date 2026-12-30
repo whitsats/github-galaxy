@@ -62,8 +62,10 @@ export function fitHelmet(helmet: T.Group, trim: string, portrait: boolean) {
     navy = '#34496c'
   function section(profile: number[][], color: string, material: T.Material = satin) {
     const path = new T.CatmullRomCurve3(profile.map(([rx, ry, z]) => new T.Vector3(rx, ry, z)))
-    const geo = surface(72, profile.length * 3, (u, v) => {
-      const p = path.getPoint(v)
+    const rows = profile.length * 3
+    const rings = path.getPoints(rows)
+    const geo = surface(72, rows, (u, v) => {
+      const p = rings[Math.round(v * rows)]
       return [-Math.sin(u * tau) * p.x, Math.cos(u * tau) * p.y, p.z]
     })
     part(helmet, geo, color, [0, 0, 0], material)
@@ -179,22 +181,28 @@ export function fitHelmet(helmet: T.Group, trim: string, portrait: boolean) {
   helmet.add(glassDome())
   // Seats share the same visor between groups. A late image must never
   // replace a new occupant's portrait or hide their fallback display.
-  function setPortrait(url?: string) {
+  function setPortrait(source?: string | T.Texture) {
     const visor = face
-    if (!visor || !url) return
-    const texture = new T.TextureLoader().load(url, (loaded) => {
+    if (!visor || !source) return
+    const reveal = (loaded: T.Texture) => {
       if (visor.material.map !== loaded) return
       visor.visible = true
       screen.visible = false
-    })
+    }
+    // A URL belongs to this helmet. The archive studio lends it a ready
+    // texture for one frame and retains ownership across subsequent draws.
+    const texture = typeof source === 'string' ? new T.TextureLoader().load(source, reveal) : source
     texture.colorSpace = T.SRGBColorSpace
     visor.material.map = texture
     visor.material.needsUpdate = true
+    if (typeof source !== 'string') reveal(texture)
     return () => {
-      visor.visible = false
-      screen.visible = true
-      visor.material.map = null
-      texture.dispose()
+      if (visor.material.map === texture) {
+        visor.visible = false
+        screen.visible = true
+        visor.material.map = null
+      }
+      if (typeof source === 'string') texture.dispose()
     }
   }
   return { eyes, setPortrait }

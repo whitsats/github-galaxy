@@ -1,17 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as T from 'three'
-import type { Contributor } from './api'
-import { createAstronaut } from './mascots'
-import { glowTexture, release } from './galaxy'
+import type { RosterMember } from './roster'
+import type { createAstronaut } from './mascots'
+import { glowTexture } from './galaxy'
 import { crewZ } from './room'
 import { crewCue, easeGesture, type starPass } from './gestures'
 import { starShape } from './mascotGeometry'
 
-const trims = ['#42d3bf', '#ff9c46', '#af91ef']
-
 type CompanionProps = {
-  member: Contributor
+  astronaut: ReturnType<typeof createAstronaut>
+  member: RosterMember
   seat: number
   count: number
   x: number
@@ -30,6 +29,7 @@ type CompanionProps = {
 }
 
 export function Companion({
+  astronaut,
   member,
   seat,
   count,
@@ -39,12 +39,7 @@ export function Companion({
   onTravel,
   reduce,
 }: CompanionProps) {
-  const astronaut = useMemo(
-    () => createAstronaut(undefined, { trim: trims[seat], swappable: true }),
-    [seat],
-  )
   useLayoutEffect(() => astronaut.setPortrait(member.avatarUrl), [astronaut, member.avatarUrl])
-  useEffect(() => () => release(astronaut.root), [astronaut])
   const greeting = useRef<number | null>(null)
   useLayoutEffect(() => {
     greeting.current = null
@@ -109,7 +104,8 @@ export function Companion({
         }}
         onClick={(event) => {
           event.stopPropagation()
-          onTravel(member.login)
+          if (member.isHost) greeting.current = player.social
+          else onTravel(member.login)
         }}
       >
         <boxGeometry args={[1.45, 2.15, 1]} />

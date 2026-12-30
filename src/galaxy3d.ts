@@ -34,6 +34,9 @@ export const MAX_ELEV = 1.32 // ~76 deg high spiral overview
 export const DEFAULT_ROLL = -0.12 // ~-7 deg natural galactic tilt
 export const DEFAULT_DIST = 3.6
 export const CRUISE_SPIN_RATE = 0.048 // rad/s (~131s per full galactic revolution)
+export const HOME_ORBIT = 1.14
+
+export type GalaxyPoint = { gx: number; gy: number; gz: number }
 
 export function clamp(v: number, min: number, max: number) {
   return Math.min(max, Math.max(min, v))
@@ -43,18 +46,18 @@ export function clamp(v: number, min: number, max: number) {
  * Compute base galactic disc radius and vertically balanced center for the viewport
  * so the tilted 3D galaxy stays completely framed across all 360 degrees of rotation.
  */
-export function fitGalaxyMetrics(w: number, h: number, elev = DEFAULT_ELEV) {
+export function fitGalaxyMetrics(w: number, h: number, elev = DEFAULT_ELEV, extent = 1) {
   const sinE = Math.sin(elev)
   const cosE = Math.cos(elev)
-  const nearSpan = sinE * (DEFAULT_DIST / Math.max(1, DEFAULT_DIST - cosE))
-  const farSpan = sinE * (DEFAULT_DIST / (DEFAULT_DIST + cosE))
+  const nearSpan = extent * sinE * (DEFAULT_DIST / Math.max(1, DEFAULT_DIST - extent * cosE))
+  const farSpan = extent * sinE * (DEFAULT_DIST / (DEFAULT_DIST + extent * cosE))
   const rollPad = Math.abs(Math.sin(DEFAULT_ROLL)) * 0.42
   const vTotal = Math.max(0.55, nearSpan + farSpan + rollPad * 2)
   const padX = clamp(w * 0.055, 42, 74)
   const padY = clamp(h * 0.09, 38, 62)
-  const radiusX = Math.max(70, (w * 0.5 - padX) / 1.05)
-  const radiusY = Math.max(70, (h - padY * 2) / vTotal)
-  const radius = Math.max(76, Math.min(radiusX, radiusY))
+  const radiusX = (w * 0.5 - padX) / (1.05 * extent)
+  const radiusY = (h - padY * 2) / vTotal
+  const radius = Math.max(extent > 1 ? 36 : 76, Math.min(radiusX, radiusY))
   // Perspective stretches the front arc farther down than the back arc goes up;
   // shift the origin slightly upward so the visual bounding box sits dead center.
   const centerBias = (nearSpan - farSpan) * 0.46
@@ -98,6 +101,45 @@ export function projectGalaxy(
   const depth = clamp((cam.dist - viewZ) / 1.15, -1, 1)
 
   return { x, y, persp, viewZ, depth }
+}
+
+// Place the port once against the complete spiral. Timeline playback must
+// never move it into a gap occupied by a planet that will appear later.
+export function placeHome(planets: readonly GalaxyPoint[]): GalaxyPoint {
+  const camera = {
+    cx: 0,
+    cy: 0,
+    radius: 1,
+    dist: DEFAULT_DIST,
+    roll: DEFAULT_ROLL,
+    spin: 0,
+    elev: DEFAULT_ELEV,
+  }
+  const projected = planets.map(({ gx, gy, gz }) => projectGalaxy(gx, gy, gz, camera))
+  let best = { gx: -HOME_ORBIT, gy: 0, gz: 0 }
+  let score = -1
+  for (let i = 0; i < 48; i++) {
+    const angle = (i * Math.PI) / 24
+    const gx = -HOME_ORBIT * Math.cos(angle)
+    const gz = HOME_ORBIT * Math.sin(angle)
+    const p = projectGalaxy(gx, 0, gz, camera)
+    let clearance = Infinity
+    for (let j = 0; j < planets.length; j++) {
+      const planet = planets[j]
+      const q = projected[j]
+      // Check both the initial view (foreshortened) and physical separation
+      // around the ring as it turns. Perspective scales the two sprites too.
+      const screen = ((q.x - p.x) ** 2 + (q.y - p.y) ** 2) / ((p.persp + q.persp) / 2) ** 2
+      const disc = (planet.gx - gx) ** 2 + (planet.gz - gz) ** 2
+      clearance = Math.min(clearance, screen, disc * 0.55)
+      if (clearance <= score) break
+    }
+    if (clearance > score) {
+      best = { gx, gy: 0, gz }
+      score = clearance
+    }
+  }
+  return best
 }
 
 /**

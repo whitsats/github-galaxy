@@ -740,7 +740,7 @@ export async function contributorPage(
   if (!Number.isSafeInteger(page) || page < 1) throw Error('无效的贡献者页码。')
   const signal = sessionSignal(cancel)
   const scope = detailsFor(login, r)
-  const key = 'crew-v2-' + page
+  const key = 'crew-v3-' + page
   const saved = await scope.get<CrewPage>(key)
   signal.throwIfAborted()
   if (saved) return saved
@@ -749,7 +749,7 @@ export async function contributorPage(
     signal,
   )
   const list: Contributor[] = []
-  const seen = new Set([login.toLowerCase()])
+  const seen = new Set<string>()
   for (const c of response) {
     if (c.type !== 'User' || typeof c.login !== 'string' || !validName(c.login)) continue
     const key = c.login.toLowerCase()

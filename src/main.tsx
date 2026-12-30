@@ -104,6 +104,7 @@ import { entryMs, type RoomKind, type RoomVisit, type Exhibit } from './room'
 import './style.css'
 import { RoomOverlay } from './RoomOverlay'
 import { useRoster } from './useRoster'
+import { ownsGalaxy } from './roster'
 import { destination, nextStation, visitedByOwner, type Journey } from './itinerary'
 import Atlas from './Atlas'
 const Stage = lazy(() => import('./Stage'))
@@ -369,12 +370,17 @@ function App() {
     repos = uni?.repos || [],
     n = repos.length
   const current = repos[index] as Repo | undefined
+  const signedIn = loggedIn()
+  const isSelfGalaxy = signedIn && !!uni && phase !== 'cover' && ownsGalaxy(visitor?.login, login)
+  const brandGoesHome = isSelfGalaxy || !!journey || phase === 'arrive' || phase === 'bye'
   const crew = useRoster(
     indoors === 'archive' || (time >= 0 && showCrew),
     login,
     current,
     uni?.fetched ?? 0,
-    loggedIn(),
+    signedIn,
+    uni?.avatarUrl,
+    isSelfGalaxy,
   )
   const activeMood: SkyMood = current
     ? skyOverride === 'auto'
@@ -391,7 +397,6 @@ function App() {
   ]
   const selectedUrl = current?.url
   const exploring = phase === 'map' || phase === 'flight' || phase === 'walk'
-  const signedIn = loggedIn()
   const marked = stars.includes(selectedUrl || '')
   const nextStop = journey ? nextStation(journey.route, journey.index, seen) : -1
   useEffect(() => {
@@ -481,7 +486,7 @@ function App() {
       setTokenReturn({ backToSearch: false })
       if (retry) {
         open(null)
-        void travel(retry.user, retry.planet, retry.refresh, { direct: retry.direct })
+        void travel(retry.user, retry.planet, retry.refresh, { direct: retry.direct, viewer: me.login })
       } else if (backToSearch) {
         open('search')
       } else {
@@ -592,7 +597,8 @@ function App() {
     if (!mute) tick(true)
   }
   function visit() {
-    openArchive(false)
+    if (webgl) changeRoom('archive')
+    else openArchive(false)
   }
   function openArchive(crew: boolean) {
     if (!current) return
@@ -605,6 +611,10 @@ function App() {
     if (!selectedUrl) return
     saveStars(marked ? stars.filter((s) => s !== selectedUrl) : [...stars, selectedUrl])
     tell(marked ? '已取消收藏' : '已收藏到星图')
+  }
+  function endJourney() {
+    if (isSelfGalaxy || journey) returnToBase()
+    else phaseTo('bye')
   }
   function returnToBase() {
     action.current?.abort()
@@ -632,7 +642,7 @@ function App() {
       }
     }
     // Play the full Host send-off + rocket vertical liftoff flight when departing a Host Star Port!
-    if (!reduce && webgl && uni && (phase === 'bye' || phase === 'arrive')) {
+    if (!isSelfGalaxy && !reduce && webgl && uni && (phase === 'bye' || phase === 'arrive')) {
       setDepartSender({ login: uni.login, avatarUrl: uni.avatarUrl })
       setDepartDest('__home__')
       phaseTo('depart')
@@ -670,9 +680,7 @@ function App() {
         kind: indoors,
         closeUp: indoors === 'archive' && closeUp && crew.members.length > 0,
         members: indoors === 'archive' ? crew.members : [],
-        onTravel: (user) => {
-          if (!loading) void travel(user)
-        },
+        onTravel: visitContributor,
         onExhibit: exhibit,
         onNear: setNearExhibit,
         highlighted,
@@ -680,6 +688,9 @@ function App() {
         blocked: !!dialog || archived || loading || entering != null,
       }
     : undefined
+  function visitContributor(user: string) {
+    if (!loading && !ownsGalaxy(user, login)) void travel(user)
+  }
   function close() {
     if (albumView) {
       setAlbumView(null)
@@ -788,11 +799,20 @@ function App() {
     user: string,
     planet?: string | null,
     refresh = false,
-    opts?: { direct?: boolean; fromHost?: { login: string; avatarUrl: string } | null; journey?: Journey },
+    opts?: { direct?: boolean; viewer?: string; journey?: Journey },
   ) {
     const clean = user.trim().replace(/^@/, '')
     const originPhase = phase
-    const useDepartAnim = !opts?.direct && !refresh && !reduce && webgl
+    // Token recovery and a restored deep link can run before React has
+    // committed the new visitor, so accept the just-verified login too.
+    const viewer = loggedIn() ? (opts?.viewer ?? visitor?.login) : undefined
+    const useDepartAnim =
+      !opts?.direct &&
+      !refresh &&
+      !reduce &&
+      webgl &&
+      !ownsGalaxy(viewer, clean) &&
+      !(originPhase !== 'cover' && ownsGalaxy(viewer, uni?.login ?? ''))
     const ctrl = new AbortController()
     action.current?.abort()
     action.current = ctrl
@@ -801,11 +821,9 @@ function App() {
     setFailedDestination(undefined)
     setDepartDest(clean)
     setDepartSender(
-      opts?.fromHost !== undefined
-        ? opts.fromHost
-        : originPhase !== 'cover' && uni
-          ? { login: uni.login, avatarUrl: uni.avatarUrl }
-          : null,
+      useDepartAnim && originPhase !== 'cover' && uni
+        ? { login: uni.login, avatarUrl: uni.avatarUrl }
+        : null,
     )
     if (useDepartAnim) {
       setDialog(null)
@@ -829,6 +847,7 @@ function App() {
       setJourney(opts?.journey)
       setIndex(next)
       const owner = result.login.toLowerCase()
+      const ownDestination = ownsGalaxy(viewer, result.login)
       setVisitedLogins((prev) => (prev.includes(owner) ? prev : [...prev, owner]))
       if (!refresh || owner !== uni?.login.toLowerCase()) setTrip([])
       setRecent((prev) => [result.login, ...prev.filter((it) => it !== result.login)].slice(0, 6))
@@ -856,7 +875,7 @@ function App() {
         open(null)
         setTime(-1)
         phaseTo(reduce || !webgl ? 'walk' : 'flight')
-      } else if (!planet && !refresh && !opts?.direct) {
+      } else if (!ownDestination && !planet && !refresh && !opts?.direct) {
         // Land at the Host's Star Port first so the host welcomes you & the bird, then open 3D Star Chart directly!
         setTime(-1)
         open(null)
@@ -865,11 +884,11 @@ function App() {
       } else {
         phaseTo('map')
         setTime(-1)
-        open(null)
+        open(ownDestination && !planet && !refresh ? 'atlas' : null)
         reset()
         if (!refresh) {
           setGreeting((v) => v + 1)
-          setShowGate(true)
+          setShowGate(!ownDestination)
           setWelcomeMode('intro')
         }
       }
@@ -920,6 +939,7 @@ function App() {
       const me = await userInfo(ctrl.signal)
       if (ctrl.signal.aborted) return
       setVisitor(me)
+      return me.login
     } catch (error) {
       if (ctrl.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
       // Only the API can distinguish an expired credential from an unavailable network.
@@ -946,8 +966,9 @@ function App() {
     open(null)
   }
   useEffect(() => {
-    const restore = loggedIn() ? restoreVisitor() : Promise.resolve()
-    if (hasDirectTarget) void restore.then(() => travel(initial, initialPlanet, false, { direct: true }))
+    const restore = loggedIn() ? restoreVisitor() : Promise.resolve(undefined)
+    if (hasDirectTarget)
+      void restore.then((viewer) => travel(initial, initialPlanet, false, { direct: true, viewer }))
     const size = () => resize([innerWidth, innerHeight]),
       full = () => setFull(!!document.fullscreenElement),
       blur = () => input.keys.clear()
@@ -1089,10 +1110,7 @@ function App() {
           input.keys.add(k)
           if (k === ' ' && !e.repeat) input.jump = performance.now()
         }
-        if (k === 'e' && !e.repeat) {
-          if (webgl && input.nearArchive && !repo.isEmpty) changeRoom('archive')
-          else visit()
-        }
+        if (k === 'e' && !e.repeat) visit()
         if (k === 'f' && !e.repeat) {
           setCritterTrigger((t) => ({ seq: t.seq + 1, id: nearCritter?.id }))
         }
@@ -1148,7 +1166,7 @@ function App() {
     d.y = e.clientY
     d.dist += Math.abs(x) + Math.abs(y)
     if (room) {
-      input.roomYaw = clamp((input.roomYaw ?? 0) - x * 0.006, -0.98, 0.34)
+      input.roomYaw = clamp((input.roomYaw ?? 0) - x * 0.006, room.closeUp ? -0.5 : -0.98, 0.34)
       input.roomPitch = clamp((input.roomPitch ?? 0) + y * 0.004, -0.17, 0.28)
     } else if (phase === 'walk' && poseMode && !postcard) {
       // Orbit around astronauts (360° yaw) + above-ground pitch tilt (clamped [-0.34, +0.36])
@@ -1266,6 +1284,7 @@ function App() {
             phaseStart={phaseStart}
             avatar={uni?.avatarUrl || './whitsats-avatar.jpg'}
             visitor={travelerAvatar}
+            isSelfGalaxy={isSelfGalaxy}
             sender={phase === 'depart' ? departSender : null}
             facePop={facePop}
             room={room}
@@ -1300,7 +1319,10 @@ function App() {
           near={nearExhibit}
           crew={crew}
           w={w}
-          toggleView={() => setCloseUp(!closeUp)}
+          toggleView={() => {
+            input.roomYaw = input.roomPitch = 0
+            setCloseUp(!closeUp)
+          }}
           highlight={highlight}
           exit={() => changeRoom()}
         />
@@ -1436,9 +1458,13 @@ function App() {
             {webgl && (
               <div className="base-walk-hint">
                 {baseProx === 'rocket' ? (
-                  '已走到登船桥 · 按 E 立即启航出发'
+                  mobile ? (
+                    '已走到登船桥 · 点上方「启航出发」登船'
+                  ) : (
+                    '已走到登船桥 · 按 E 立即启航出发'
+                  )
                 ) : mobile ? (
-                  '点平台走动 · 点小屋进门 · 点小鸟互动'
+                  '点火箭去登船桥 · 点小屋进门 · 点小鸟互动'
                 ) : (
                   <>
                     <kbd>WASD</kbd> 或点击平台移动　<kbd>空格</kbd> 跳跃　<kbd>E</kbd> 互动
@@ -1507,12 +1533,8 @@ function App() {
               <div className="header-group">
                 <button
                   className="brand"
-                  aria-label={
-                    journey || phase === 'arrive' || phase === 'bye' ? '回到基地' : '回到星图首页'
-                  }
-                  onClick={() =>
-                    journey || phase === 'arrive' || phase === 'bye' ? returnToBase() : choose(0)
-                  }
+                  aria-label={brandGoesHome ? '回到基地' : '回到星图首页'}
+                  onClick={brandGoesHome ? returnToBase : () => choose(0)}
                 >
                   <Logo />
                   <span>星码漫游</span>
@@ -1654,7 +1676,7 @@ function App() {
                   <Map />
                   <span>星图</span>
                 </button>
-                <button className="dock-end" onClick={() => phaseTo('bye')}>
+                <button className="dock-end" onClick={endJourney}>
                   <DoorOpen />
                   <span>结束旅程</span>
                 </button>
@@ -1690,7 +1712,13 @@ function App() {
             >
               <button className="chat" onClick={() => open('search')}>
                 <b>
-                  欢迎来到 <em>{login}</em> 的宇宙！
+                  {isSelfGalaxy ? (
+                    '欢迎回到自己的宇宙！'
+                  ) : (
+                    <>
+                      欢迎来到 <em>{login}</em> 的宇宙！
+                    </>
+                  )}
                 </b>
                 {journey ? (
                   <span>热门航线 · 第 {journey.index + 1} 站，准备降落！</span>
@@ -1841,7 +1869,7 @@ function App() {
                   ? '当前设备使用静态星球预览'
                   : mobile
                     ? '拖动漫游 · 点伙伴互动'
-                    : 'W A S D 漫游　 空格跳跃　 F 找伙伴互动　 E 查看档案'}
+                    : 'W A S D 漫游　 空格跳跃　 F 找伙伴互动　 E 进档案馆'}
                 {webgl && (
                   <button onClick={() => (input.jump = performance.now())}>
                     <ArrowUp size={16} />
@@ -1849,7 +1877,7 @@ function App() {
                   </button>
                 )}
               </div>
-              <button className="end" onClick={() => (journey ? returnToBase() : phaseTo('bye'))}>
+              <button className="end" onClick={endJourney}>
                 <DoorOpen size={17} />
                 {journey ? '回到基地' : '结束旅程'}
               </button>
@@ -1986,6 +2014,8 @@ function App() {
               <Archive
                 repo={repo}
                 login={login}
+                webgl={webgl}
+                reduce={reduce}
                 time={time}
                 setTime={setTime}
                 onClose={() => setTime(-1)}
@@ -1993,7 +2023,7 @@ function App() {
                 crew={crew}
                 onShowCrew={setShowCrew}
                 onMeetCrew={
-                  webgl && !repo.isEmpty
+                  webgl
                     ? (group) => {
                         crew.setGroup(group)
                         if (room) setTime(-1)
@@ -2001,7 +2031,6 @@ function App() {
                       }
                     : undefined
                 }
-                onEnterRoom={webgl && !room && !repo.isEmpty ? () => changeRoom('archive') : undefined}
                 onVisitGate={
                   webgl
                     ? (gate) => {
@@ -2012,11 +2041,7 @@ function App() {
                       }
                     : undefined
                 }
-                onTravel={(nextUser) =>
-                  travel(nextUser, null, false, {
-                    fromHost: uni ? { login: uni.login, avatarUrl: uni.avatarUrl } : null,
-                  })
-                }
+                onTravel={visitContributor}
                 onExpand={(next, selected) => {
                   setUni((u) =>
                     u ? { ...u, repos: u.repos.map((r) => (r.url === next.url ? next : r)) } : u,
@@ -2036,6 +2061,7 @@ function App() {
           closing={atlasClosing && dialog !== 'atlas'}
           origin={atlasOrigin}
           universe={uni}
+          onHome={isSelfGalaxy ? returnToBase : undefined}
           current={repo}
           onChoose={(r, origin) => choose(repos.indexOf(r), origin)}
           onClose={close}
@@ -2581,8 +2607,7 @@ function App() {
                     onClick={() => {
                       open(null)
                       setTime(-1)
-                      if (journey) returnToBase()
-                      else phaseTo('bye')
+                      endJourney()
                     }}
                   >
                     结束旅程
@@ -2776,7 +2801,8 @@ function App() {
                   用户名，我就陪你去探索这位创作者的星系。也可以从「热门航线」挑一颗新星球直接着陆。
                 </p>
                 <p>
-                  选好星球后点「着陆探索」，跟语言小生物打个招呼，拍张星球明信片。点「进入档案馆」可以翻看仓库时间线和贡献者名单。
+                  选好星球后点「着陆探索」，跟语言小生物打个招呼，拍张星球明信片。点「进入档案馆」或按 E
+                  {webgl ? ' 进屋，再点展台翻看仓库时间线和贡献者名单。' : ' 翻看仓库时间线和贡献者名单。'}
                 </p>
                 {webgl && (
                   <p>

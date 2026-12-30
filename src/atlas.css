@@ -150,7 +150,8 @@ main:not(.forming) .atlas:not(.atlas-still, .atlas-closing) :is(.atlas-galaxy, .
   inset: 0;
   clip-path: inset(-12px -12px -18px);
 }
-.atlas-world {
+.atlas-world,
+.atlas-home {
   position: absolute;
   left: 0;
   top: 0;
@@ -158,6 +159,33 @@ main:not(.forming) .atlas:not(.atlas-still, .atlas-closing) :is(.atlas-galaxy, .
   will-change: transform;
   transition: none;
   outline-offset: 2px;
+}
+.atlas-home {
+  width: var(--d);
+  height: calc(var(--d) * 0.6);
+  border-radius: 40%;
+}
+.atlas-home img {
+  width: 100%;
+  pointer-events: none;
+}
+.atlas-home .atlas-name {
+  top: 100%;
+  max-width: none;
+  color: #a7fff2;
+  background: #0c334be8;
+  border: 1px solid #6ee3cfaa;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+.atlas-home[data-flip='1'] .atlas-name {
+  top: auto;
+  bottom: 100%;
+}
+.atlas-home:is(:hover, :focus-visible) .atlas-name {
+  color: #163d51;
+  background: #a7fff2;
 }
 .atlas-body {
   position: relative;
@@ -268,20 +296,20 @@ main:not(.forming) .atlas:not(.atlas-still, .atlas-closing) :is(.atlas-galaxy, .
 .atlas-dot[data-edge='r'] .atlas-name {
   right: -8px;
 }
-.atlas-world:is(:hover, :focus-visible) {
+:is(.atlas-world, .atlas-home):is(:hover, :focus-visible) {
   /* A still chart has no frame loop to bring the active label to the front. */
   z-index: 901 !important;
   opacity: 1 !important;
 }
-.atlas-world:is(:hover, :focus-visible) .atlas-body {
+:is(.atlas-world, .atlas-home):is(:hover, :focus-visible) .atlas-body {
   transform: scale(1.28);
 }
 /* Override global button:active { scale: 0.97 } — standalone CSS scale runs BEFORE transform: translate3d(x,y,0)
    and would yank the planet 3% toward (0,0) top-left! Press feedback lives cleanly on .atlas-body instead. */
-.atlas-world:active:not(:disabled) {
+:is(.atlas-world, .atlas-home):active:not(:disabled) {
   scale: 1;
 }
-.atlas-world:active:not(:disabled) .atlas-body {
+:is(.atlas-world, .atlas-home):active:not(:disabled) .atlas-body {
   transform: scale(1.16);
 }
 .atlas-caption {

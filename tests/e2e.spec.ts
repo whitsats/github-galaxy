@@ -72,7 +72,11 @@ test('3D journey, verifiable archive timeline and return to the same planet', as
   await expect(page.locator('.groundTop')).toContainText('dsh-composer-pet')
   await page.keyboard.press('e')
   const panel = archive(page)
+  await expect(panel).toBeHidden()
+  await page.locator('#room-timeline').click()
   await expect(panel.getByRole('heading')).toHaveText('dsh-composer-pet')
+  await expect(panel.getByRole('heading')).toHaveCSS('overflow-y', 'hidden')
+  await expect(panel.getByRole('heading')).toHaveCSS('-webkit-line-clamp', '2')
   const slider = panel.getByRole('slider')
   await expect(slider).toBeEnabled()
   await slider.press('Home')
@@ -89,6 +93,8 @@ test('3D journey, verifiable archive timeline and return to the same planet', as
   await expect(panel.locator('.archive-current a')).toHaveAttribute('href', /\/commit\/[a-f0-9]+/)
   await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
+  await expect(page.locator('#room-timeline')).toBeVisible()
+  await page.keyboard.press('Escape')
   await page.locator('.groundTop button').first().click()
   await expect(focused(page)).toHaveText('dsh-composer-pet')
 })
@@ -150,6 +156,7 @@ test('100 PRs share four reversible gates, with a filtered history and a visit o
   await page.goto('/?user=many-stars&repo=world-001')
   await page.locator('main.ready .launch').click()
   await page.locator('.groundnav .gold').click()
+  await page.locator('#room-timeline').click()
   const panel = archive(page)
   const gates = page.locator('button[id^=gate-]')
   await expect(gates).toHaveCount(4)
@@ -182,6 +189,7 @@ test('100 PRs share four reversible gates, with a filtered history and a visit o
   await panel.getByRole('button', { name: '到河边' }).click()
   await expect(page.locator('.river-return')).toContainText('#3')
   await page.keyboard.press('e')
+  await page.locator('#room-timeline').click()
   await expect(branch).toContainText('feature-3 → main')
   await expect(branch).toContainText('闸门半开')
 })
@@ -261,6 +269,7 @@ test('guests explore public repositories without identity requests and can opt i
   await expect(focused(page)).toHaveText('world-001')
   await page.locator('.launch').click()
   await page.locator('.groundnav .gold').click()
+  await page.locator('#room-timeline').click()
   await expect(archive(page).getByRole('heading')).toHaveText('world-001')
   expect(identityRequests).toEqual([])
 })
@@ -292,6 +301,114 @@ test('an invalid direct target returns to a usable launch form', async ({ page }
 })
 
 const profile = { login: 'traveler', avatar_url: 'https://avatars.githubusercontent.com/test' }
+
+async function signedInGalaxy(page: Page) {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('galaxy_github_token_session', 'fixture')
+    const phases: string[] = []
+    new MutationObserver(() => {
+      const main = document.querySelector('main')
+      if (!main) return
+      for (const phase of ['depart', 'arrive', 'bye'])
+        if (main.classList.contains(phase)) phases.push(phase)
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    Object.assign(window, { phases })
+  })
+  await page.route('https://api.github.com/user', (r) => r.fulfill({ headers: cors, json: profile }))
+  await page.route('https://api.github.com/graphql', (r) => {
+    const login = r.request().postDataJSON().variables.login.toLowerCase()
+    const nodes = publicRepos(login, 3).map((repo, i) => ({
+      name: repo.name,
+      url: repo.html_url,
+      createdAt: repo.created_at,
+      isEmpty: i === 2,
+      languages: { totalSize: 100, edges: [{ node: { name: 'Python' }, size: 100 }] },
+      releases: { nodes: [] },
+    }))
+    return r.fulfill({
+      headers: cors,
+      json: { data: { user: { login, avatarUrl: profile.avatar_url, repositories: { nodes } } } },
+    })
+  })
+  await page.route('**/repos/traveler/**/contributors*', (r) =>
+    r.fulfill({
+      headers: cors,
+      json: [
+        { login: 'tiny-star', type: 'User', contributions: 10 },
+        { login: 'Traveler', type: 'User', contributions: 7 },
+      ],
+    }),
+  )
+}
+
+test('signed-in pilots open their own atlas and visit their planet without a second pilot or sendoff', async ({
+  page,
+}) => {
+  await signedInGalaxy(page)
+  await page.goto('/')
+  await expect(page.locator('.cover-quick')).toContainText('traveler')
+  const target = page.getByRole('textbox', { name: '目的地 GitHub 用户名' })
+  await target.fill('TRAVELER')
+  await target.press('Enter')
+  await expect(page.locator('.atlas-home')).toBeInViewport()
+  await expect(planets(page)).toHaveCount(3)
+  await page.locator('.atlas-world[aria-label*="world-002"]').press('Enter')
+  await expect(focused(page)).toHaveText('world-002')
+  await expect(page.locator('.welcome')).toContainText('欢迎回到自己的宇宙')
+  await page.locator('.launch').click()
+  await page.locator('.groundnav .gold').click()
+  await expect(page.locator('.room-name')).toHaveText(['@tiny-star'])
+  await page.locator('#room-crew').click()
+  await expect(page.locator('.crew-card').first()).toContainText('7 次贡献')
+  await expect(page.locator('.crew-card').first()).toContainText('星系主人')
+  await page.keyboard.press('Escape')
+  await page.locator('.room-top button').click()
+  await page.locator('button.end').click()
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  expect(await page.evaluate(() => Reflect.get(window, 'phases'))).toEqual([])
+  await page.goto('/?user=traveler')
+  await page.locator('.atlas-home').press('Enter')
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  expect(await page.evaluate(() => Reflect.get(window, 'phases'))).toEqual([])
+})
+
+test('empty archives seat a visiting host, while a self deep link skips the atlas and the duplicate', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await signedInGalaxy(page)
+  for (const owner of ['another', 'traveler']) {
+    await page.goto('/?user=' + owner + '&repo=world-003')
+    await page.locator('main.ready .launch').click()
+    await page.keyboard.press('e')
+    await expect(page.locator('#room-crew')).toBeVisible()
+    await expect(page.locator('.room-host')).toHaveCount(owner === 'traveler' ? 0 : 1)
+    await page.locator('#room-crew').click()
+    await expect(page.locator('.crew-card')).toHaveCount(owner === 'traveler' ? 0 : 1)
+  }
+})
+
+test('the host stays available through a rate limit, and retry restores their contribution record', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  let tries = 0
+  await page.route('**/repos/whitsats/margin/contributors*', (r) =>
+    ++tries === 1
+      ? r.fulfill({ headers: cors, status: 429, json: {} })
+      : r.fulfill({ headers: cors, json: [{ login: 'Whitsats', type: 'User', contributions: 23 }] }),
+  )
+  await page.goto('/?user=whitsats&repo=margin')
+  await page.locator('.ready .launch').click()
+  await page.locator('.groundnav .gold').click()
+  await expect(page.locator('.room-host')).toContainText('@whitsats')
+  await page.locator('.crew-switch').getByText('重试').click()
+  await expect(page.locator('.room-host')).toHaveAttribute('title', /23 次贡献/)
+  await page.locator('#room-crew').click()
+  await expect(page.locator('.crew-card')).toHaveCount(1)
+  await expect(page.locator('.crew-card')).toContainText('23 次贡献')
+  expect(tries).toBe(2)
+})
 const cors = { 'Access-Control-Allow-Origin': '*' }
 
 test('connecting a token after a rate limit replays the exact deep link, then logout clears it', async ({
@@ -363,6 +480,23 @@ test('closing the token dialog cancels verification without dismissing the next 
   expect(await page.evaluate(() => !!localStorage.getItem('galaxy_github_token_local'))).toBe(false)
 })
 
+test('a straight walk past the bird and a click on the rocket both reach the boarding bridge', async ({
+  page,
+}) => {
+  const bridge = page.locator('.base-walk-hint').filter({ hasText: '已走到登船桥' })
+  await page.goto('/')
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  await page.keyboard.down('d')
+  await expect(bridge).toBeVisible()
+  await page.keyboard.up('d')
+  await page.reload()
+  await expect(page.locator('#cabinPin')).toBeVisible()
+  await page.mouse.click(1044, 435)
+  await expect(bridge).toBeVisible()
+  await page.keyboard.press('e')
+  await expect(page.locator('.arrive-hero')).toBeVisible()
+})
+
 test('real canvas clicks reach the bird, collection cabin and residents', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
@@ -413,28 +547,43 @@ test('archive seats change groups, search across pages and return to the planet'
   await page.goto('/?user=whitsats&repo=margin')
   await page.locator('.ready .launch').click()
   await page.locator('.groundnav .gold').click()
-  await page.locator('.archive-enter').click()
   const seats = page.locator('.room-name')
-  await expect(seats).toHaveText(['@author-1', '@author-2', '@author-3'])
+  await expect(archive(page)).toBeHidden()
+  await expect(seats).toHaveText(['星系主人@whitsats', '@author-1', '@author-2'])
+  await seats.first().click()
+  await expect(page.locator('.room-overlay')).toBeVisible()
   await page.getByRole('button', { name: '近看同伴' }).click()
   await expect(page.locator('#room-timeline')).toBeHidden()
   await expect(seats.last()).toBeInViewport()
   await page.getByRole('button', { name: '回到全景' }).click()
   await expect(page.locator('#room-timeline')).toBeVisible()
   await page.getByLabel('下一组贡献者').click()
-  await expect(seats.first()).toHaveText('@author-4')
+  await expect(seats.first()).toHaveText('@author-3')
   await page.getByLabel('选择贡献者分组').selectOption('33')
-  await expect(seats).toHaveText(['@author-100'])
+  await expect(seats).toHaveText(['@author-99', '@author-100'])
   await page.locator('.crew-switch').getByText('加载更多').click()
-  await expect(seats).toHaveText(['@author-100', '@author-101', '@author-102'])
-  await page.locator('.crew-switch').getByText('名单 · 107').click()
+  await expect(seats).toHaveText(['@author-99', '@author-100', '@author-101'])
+  await page.locator('.crew-switch').getByText('名单 · 108').click()
   await expect(page.locator('.crew-card')).toHaveCount(9)
+  await expect(page.locator('.crew-card canvas')).toHaveCount(9)
+  const portraits = page.locator('.crew-card canvas')
+  await expect
+    .poll(() =>
+      portraits.evaluateAll(
+        (cards: HTMLCanvasElement[]) =>
+          cards.filter((c) => c.getContext('2d')?.getImageData(c.width / 2, c.height / 3, 1, 1).data[3])
+            .length,
+      ),
+    )
+    .toBe(9)
+  await page.locator('.crew-profile').first().click()
+  await expect(archive(page)).toBeVisible()
   await page.getByLabel('下一页贡献者').click()
-  await expect(page.locator('.crew-card').first()).toContainText('@author-10')
+  await expect(page.locator('.crew-card').first()).toContainText('@author-9')
   await page.getByLabel('查找贡献者').fill('@AUTHOR-106')
   await expect(page.locator('.crew-card')).toHaveCount(1)
   await page.getByLabel('在室内见 @author-106').click()
-  await expect(seats).toHaveText(['@author-106', '@author-107'])
+  await expect(seats).toHaveText(['@author-105', '@author-106', '@author-107'])
   await page.locator('#room-timeline').click()
   await expect(archive(page).getByRole('slider')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -572,6 +721,9 @@ test('fork history shows its origin, paginates and preserves the selected event 
   await expect(archive(page).locator('.archive-window')).toContainText('101 / 637')
   await expect(older).toHaveCount(0)
   await expect(selected).toHaveAttribute('href', href!)
+  await archive(page).getByRole('button', { name: '贡献者', exact: true }).click()
+  await expect(page.locator('.crew-card svg.crew-suit')).toHaveCount(2)
+  await expect(page.locator('.crew-card canvas')).toHaveCount(0)
 })
 
 test('bookmarks and discoveries stay with the visitor when traveling to a contributor', async ({
@@ -599,7 +751,8 @@ test('bookmarks and discoveries stay with the visitor when traveling to a contri
   await button('复制链接').click()
   expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe(url)
   await button('进入档案馆').click()
-  await button('贡献者').click()
+  await page.locator('#room-crew').click()
+  await expect(page.locator('.crew-card')).toHaveCount(2)
   await expect(page.locator('.archive-people button')).toHaveCount(1)
   await button('@tiny-star').click()
   await expect(page.getByRole('heading', { name: '欢迎来到 tiny-star 的星系！' })).toBeVisible()
@@ -697,7 +850,7 @@ test.describe('compact touch screen', () => {
   })
 })
 
-test.describe('mobile with storage blocked', () => {
+test.describe('mobile touch screen', () => {
   test.use({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
@@ -705,7 +858,20 @@ test.describe('mobile with storage blocked', () => {
     reducedMotion: 'reduce',
   })
 
-  test('a single project without language data remains explorable', async ({ page }) => {
+  test('tapping the rocket walks straight across the plaza without requiring a keyboard', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(page.locator('#cabinPin')).toBeVisible()
+    await page.touchscreen.tap(321, 515)
+    await expect(page.locator('.base-walk-hint')).toContainText('已走到登船桥')
+    await page.locator('.cover-go').tap()
+    await expect(page.locator('.arrive-hero')).toBeVisible()
+  })
+
+  test('a single project without language data remains explorable with storage blocked', async ({
+    page,
+  }) => {
     await page.addInitScript(() => {
       for (const key of ['indexedDB', 'localStorage']) {
         Object.defineProperty(window, key, {
@@ -726,10 +892,13 @@ test.describe('mobile with storage blocked', () => {
     await page.getByRole('button', { name: '重拍一张' }).tap()
     await page.getByRole('button', { name: '退出拍照' }).tap()
     await page.locator('.groundnav .gold').tap()
+    await expect(page.locator('.room-host')).toContainText('星系主人')
+    await page.locator('#room-timeline').tap()
     await expect(archive(page).getByRole('heading')).toHaveText('world-001')
     await expect(archive(page).locator('.archive-event')).toHaveCount(1)
     await expect(archive(page).getByRole('slider')).toBeDisabled()
     await archive(page).locator('.archive-top button').tap()
+    await page.locator('.room-top button').tap()
     await page.locator('button.end').tap()
     await expect(page.locator('.goodbye')).toContainText('tiny-star')
     await page.locator('.goodbye .gold').tap()

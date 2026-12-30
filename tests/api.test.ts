@@ -121,7 +121,7 @@ test('the archive and its room share one roster of human contributors', async (t
     if (pathname === '/users/crew') return { login: 'crew' }
     if (pathname === '/users/crew/repos') return [project('crew')]
     return [
-      { type: 'User', login: 'Crew' },
+      { type: 'User', login: 'Crew', contributions: 12 },
       { type: 'Bot', login: 'bot' },
       {
         type: 'User',
@@ -135,10 +135,11 @@ test('the archive and its room share one roster of human contributors', async (t
   })
   const [repo] = (await loadUser('crew', signal)).repos
   assert.deepEqual(await contributorCrew('crew', repo), [
+    { login: 'Crew', contributions: 12 },
     { login: 'spark', avatarUrl: 'https://avatars.githubusercontent.com/u/34?v=4&s=128', contributions: 8 },
     { login: 'newbie' },
   ])
-  assert.deepEqual(await contributors('crew', repo), ['spark', 'newbie'])
+  assert.deepEqual(await contributors('crew', repo), ['Crew', 'spark', 'newbie'])
   assert.equal(calls.length, 3)
 })
 

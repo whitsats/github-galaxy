@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleDot,
-  DoorOpen,
   ExternalLink,
   Flag,
   GitCommitHorizontal,
@@ -23,7 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { loadOlderCommits } from './api'
-import { sheetSize, groupSize, type Roster } from './useRoster'
+import { crewTrim, sheetSize, groupSize, type Roster, type RosterMember } from './useRoster'
 import { gateStates, gateState, riverSegments, sitesAt, slotForPull } from './streams'
 import { kinds, link, percent, validName, type EventKind, type Repo } from './model'
 import './archive.css'
@@ -35,7 +34,8 @@ type Props = {
   setTime: (t: number) => void
   onClose: () => void
   onTravel: (login: string) => void
-  onEnterRoom?: () => void
+  webgl: boolean
+  reduce: boolean
   showCrew: boolean
   crew: Roster
   onShowCrew: (open: boolean) => void
@@ -95,7 +95,9 @@ function Languages({ repo }: { repo: Repo }) {
   )
 }
 
-// A tiny second suit for the archive, without another WebGL canvas per visitor.
+// A flat archive should not have to download Three.js.
+const CrewPortrait3D = lazy(() => import('./CrewPortrait3D'))
+
 function CrewSuit({ avatarUrl }: { avatarUrl?: string }) {
   const id = useId()
   const [failed, setFailed] = useState(false)
@@ -176,11 +178,69 @@ function CrewSuit({ avatarUrl }: { avatarUrl?: string }) {
   )
 }
 
+function CrewProfile({
+  person,
+  seat,
+  webgl,
+  reduce,
+  onTravel,
+}: Pick<Props, 'webgl' | 'reduce' | 'onTravel'> & {
+  person: RosterMember
+  seat: number
+}) {
+  const { login, avatarUrl, contributions, isHost } = person
+  const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const trim = crewTrim(person, seat)
+  const Profile = isHost ? 'div' : 'button'
+  const label = isHost ? '星系主人 @' + login : '@' + login
+  const fallback = <CrewSuit avatarUrl={avatarUrl} />
+  return (
+    <Profile
+      role={isHost ? 'group' : undefined}
+      tabIndex={isHost ? 0 : undefined}
+      className="crew-profile"
+      style={{ '--trim': trim } as CSSProperties}
+      aria-label={label}
+      title={isHost ? label : '前往 @' + login + ' 的宇宙'}
+      onClick={isHost ? undefined : () => onTravel(login)}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
+      {webgl ? (
+        <Suspense fallback={<span className="crew-suit" />}>
+          <CrewPortrait3D
+            trim={trim}
+            avatarUrl={avatarUrl}
+            active={!reduce && (hover || focused)}
+            fallback={fallback}
+          />
+        </Suspense>
+      ) : (
+        fallback
+      )}
+      <span className="crew-name">
+        <b>@{login}</b>
+        {!isHost && <ArrowUpRight size={13} />}
+      </span>
+      {(isHost || contributions != null) && (
+        <small>
+          {isHost && <strong>星系主人</strong>}
+          {contributions != null && <span>{contributions.toLocaleString('zh-CN')} 次贡献</span>}
+        </small>
+      )}
+    </Profile>
+  )
+}
+
 function Story({
   repo,
   login,
   onTravel,
-  onEnterRoom,
+  webgl,
+  reduce,
   showCrew: show,
   crew,
   onShowCrew,
@@ -229,12 +289,6 @@ function Story({
           贡献者
           <ChevronDown size={13} />
         </button>
-        {onEnterRoom && (
-          <button className="archive-enter" onClick={onEnterRoom}>
-            <DoorOpen size={16} />
-            进屋漫游
-          </button>
-        )}
       </div>
       {show && (
         <div ref={crewRef} className="archive-people" aria-live="polite">
@@ -281,31 +335,25 @@ function Story({
           )}
           {people.length ? (
             <>
-              <span>前往贡献者的宇宙</span>
+              {people.some((person) => !person.isHost) && <span>点铭牌前往贡献者的宇宙</span>}
               <div className="crew-lineup">
                 {people.map((person) => {
-                  const { login, avatarUrl, contributions } = person
+                  const { login } = person
+                  const index = crew.seats.indexOf(person)
                   return (
                     <div key={login} className="crew-card">
-                      <button
-                        onClick={() => onTravel(login)}
-                        aria-label={'@' + login}
-                        title={'前往 @' + login + ' 的宇宙'}
-                      >
-                        <CrewSuit avatarUrl={avatarUrl} />
-                        <span className="crew-name">
-                          <b>@{login}</b>
-                          <ArrowUpRight size={13} />
-                        </span>
-                        {contributions != null && (
-                          <small>{contributions.toLocaleString('zh-CN')} 次贡献</small>
-                        )}
-                      </button>
-                      {onMeetCrew && crew.all.length > groupSize && (
+                      <CrewProfile
+                        person={person}
+                        seat={index % groupSize}
+                        webgl={webgl}
+                        reduce={reduce}
+                        onTravel={onTravel}
+                      />
+                      {onMeetCrew && index >= 0 && crew.seats.length > groupSize && (
                         <button
                           className="crew-meet"
                           aria-label={'在室内见 @' + login}
-                          onClick={() => onMeetCrew(Math.floor(crew.all.indexOf(person) / groupSize))}
+                          onClick={() => onMeetCrew(Math.floor(index / groupSize))}
                         >
                           在屋里见
                         </button>

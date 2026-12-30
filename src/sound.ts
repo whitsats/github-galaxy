@@ -3,11 +3,8 @@ import type { Theme } from './model'
 /**
  * Pure acoustic audio engine powered by real studio-recorded Yamaha C5 Grand Piano samples
  * (Salamander Grand Piano V3 by Alexander Holm, CC-BY 3.0, bundled locally in public/audio/piano/).
- * Built for glitch-free playback alongside 60fps 3D WebGL planet switches:
- * - AudioContext({ latencyHint: 'playback' }) prevents Windows WASAPI underrun crackles
- * - 50ms safe control lookahead + 800ms musical lookahead (immune to Three.js frame spikes)
- * - Never calls src.stop() on imminent/playing notes; future lookahead notes are safely muted via gain
- * - Shared soft/bright tone buses (zero per-note BiquadFilterNode churn)
+ * Schedule ahead of the rendering loop and fade out the previous scene's notes
+ * on their own gain bus so rapid navigation preserves the current envelope.
  */
 
 export type SoundScene = 'map' | 'walk' | 'atlas' | 'night'
@@ -31,8 +28,23 @@ export const PIANO_ANCHORS: ReadonlyArray<readonly [number, string]> = [
   [81, 'A5'],
 ]
 
-/** Safe future offset (50ms) so IPC delivery to the OS audio thread NEVER lands in the past */
+/** Leave time for controls and the score's early notes (up to 16.1 ms). */
 const CTRL_LEAD = 0.05
+export function nextBeatTime(planned: number, now: number) {
+  return Math.max(planned, now + CTRL_LEAD + 0.017)
+}
+
+// A compressor can pass short transients. Keep the normal mix linear and
+// round the loudest peaks before the destination clamps them to full scale.
+export function outputCurve() {
+  const curve = new Float32Array(4097)
+  for (let i = 0; i < curve.length; i++) {
+    const x = 2 * i / (curve.length - 1) - 1
+    const over = Math.abs(x) - 0.62
+    curve[i] = over <= 0 ? x : Math.sign(x) * (0.62 + 0.23 * Math.tanh(over / 0.23))
+  }
+  return curve
+}
 
 type BarSpec = {
   bass: number
@@ -532,21 +544,21 @@ export function fadeOutBgmLayer(ctx: BaseAudioContext, layer: BgmLayer, at: numb
   }
   layer.notes.length = 0
 
-  // Pure GainNode fade-out (mathematically click-free, zero IIR filter state glitches)
   holdParam(layer.gain.gain, at)
   layer.gain.gain.setTargetAtTime(0, at, fadeSec * 0.25)
-
-  if (typeof window !== 'undefined' && !(ctx instanceof OfflineAudioContext)) {
-    window.setTimeout(() => {
-      try {
-        layer.softIn.disconnect()
-        layer.brightIn.disconnect()
-        layer.gain.disconnect()
-      } catch {
-        /* Already disconnected. */
-      }
-    }, Math.ceil((fadeSec + 1.8) * 1000))
+  // Keep cleanup on the audio clock, which can pause in a background tab.
+  // Once the finite sources finish, the disconnected subgraph is collectable.
+  const done = ctx.createConstantSource()
+  done.offset.value = 0
+  done.connect(layer.gain)
+  done.onended = () => {
+    done.disconnect()
+    layer.softIn.disconnect()
+    layer.brightIn.disconnect()
+    layer.gain.disconnect()
   }
+  done.start(at)
+  done.stop(at + fadeSec * 3)
 }
 
 export function buildAudioBus(ctx: BaseAudioContext, initialGain = 0.00001): AudioBus {
@@ -568,7 +580,7 @@ export function buildAudioBus(ctx: BaseAudioContext, initialGain = 0.00001): Aud
   silk.frequency.value = 5000
   silk.Q.value = 0.5
 
-  // True safety brickwall limiter: completely transparent in normal play, impossible to clip
+  // Smooth sustained overlaps before the final peak guard.
   const limiter = ctx.createDynamicsCompressor()
   limiter.threshold.value = -2
   limiter.knee.value = 6
@@ -580,7 +592,7 @@ export function buildAudioBus(ctx: BaseAudioContext, initialGain = 0.00001): Aud
   dryBus.gain.value = 0.88
 
   const sfxBus = ctx.createGain()
-  sfxBus.gain.value = 0.92
+  sfxBus.gain.value = 0.80
   sfxBus.connect(dryBus)
 
   const bgmSceneTone = ctx.createBiquadFilter()
@@ -617,8 +629,11 @@ export function buildAudioBus(ctx: BaseAudioContext, initialGain = 0.00001): Aud
   wetReturn.connect(dcBlock)
   dcBlock.connect(warmth)
   warmth.connect(silk)
+  const guard = ctx.createWaveShaper()
+  guard.curve = outputCurve()
   silk.connect(limiter)
-  limiter.connect(master)
+  limiter.connect(guard)
+  guard.connect(master)
   master.connect(ctx.destination)
 
   const activeLayer = createBgmLayer({ ctx, bgmSceneTone, roomSend }, 1)
@@ -662,7 +677,9 @@ export function schedulePianoNote(
   const fadeLen = Math.min(0.48, playDur * 0.36)
 
   const env = ctx.createGain()
-  // 8ms soft start ramp + generous fade to exact 0.0 well before sample end -> zero clicks ever
+  // Fade from silence even if the main thread missed an attack deadline.
+  env.gain.value = 0
+  t0 = Math.max(t0, ctx.currentTime + 0.01)
   env.gain.setValueAtTime(0, t0)
   env.gain.linearRampToValueAtTime(velocity, t0 + 0.008)
   env.gain.setValueAtTime(velocity, t0 + Math.max(0.03, playDur - fadeLen))
@@ -813,6 +830,16 @@ class GalaxyAudio {
   private totalStep = 0
   private starNoteIdx = 0
   private barHistory: BarHistoryEntry[] = []
+  private readonly lastEffect = new Map<string, number>()
+
+  private effectBus(name: string, interval: number) {
+    const bus = this.bus
+    if (!this.enabled || !bus || bus.ctx.state !== 'running') return
+    const now = bus.ctx.currentTime
+    if (now - (this.lastEffect.get(name) ?? -Infinity) < interval) return
+    this.lastEffect.set(name, now)
+    return bus
+  }
 
   private ensure(): AudioBus | null {
     if (typeof window === 'undefined') return null
@@ -821,12 +848,17 @@ class GalaxyAudio {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       if (!AC) return null
-      // Use 'playback' latencyHint for a generous OS audio buffer that resists 3D WebGL frame spikes!
+      // A 192 kHz device would otherwise quadruple the sample decoding and
+      // convolution work. Let the browser resample the final stereo output.
       let ctx: AudioContext
       try {
-        ctx = new AC({ latencyHint: 'playback' })
+        ctx = new AC({ latencyHint: 'playback', sampleRate: 48000 })
       } catch {
-        ctx = new AC()
+        try {
+          ctx = new AC({ latencyHint: 'playback' })
+        } catch {
+          return null
+        }
       }
       this.bus = buildAudioBus(ctx, 0.00001)
       applySceneProfile(this.bus, this.scene, ctx.currentTime + CTRL_LEAD, 0.05)
@@ -957,15 +989,12 @@ class GalaxyAudio {
       this.stopScheduler()
       if (this.bus) {
         const at = this.bus.ctx.currentTime + CTRL_LEAD
-        // Silence far-future lookahead notes safely via gain; smoothly fade out everything currently ringing
-        for (const note of this.bus.activeLayer.notes) {
-          if (note.startTime > at + 0.14) {
-            note.env.gain.cancelScheduledValues(at)
-            note.env.gain.setValueAtTime(0, at)
-          }
-        }
-        this.bus.activeLayer.notes.length = 0
-        smoothTarget(this.bus.master.gain, 0.00001, at, 0.18)
+        // Let the old notes decay independently if sound is re-enabled
+        // before the mute has completed.
+        fadeOutBgmLayer(this.bus.ctx, this.bus.activeLayer, at, 0.16)
+        this.bus.activeLayer = createBgmLayer(this.bus, 0)
+        smoothTarget(this.bus.master.gain, 0, at, 0.036)
+        this.lastEffect.clear()
       }
     }
   }
@@ -1028,9 +1057,7 @@ class GalaxyAudio {
       const audioCtx = this.bus.ctx as AudioContext
       if (audioCtx.state !== 'running') return
       const cur = audioCtx.currentTime
-      if (this.nextNoteTime < cur - 0.1) {
-        this.nextNoteTime = cur + 0.12
-      }
+      this.nextNoteTime = nextBeatTime(this.nextNoteTime, cur)
       // 800ms Web Audio lookahead resists even large Three.js planet-switch frame spikes!
       const horizon = cur + 0.8
       while (this.nextNoteTime < horizon) {
@@ -1064,9 +1091,8 @@ class GalaxyAudio {
 
   /** Soft non-pitched warm wood tap for UI buttons */
   playClick() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Click', 0.045)
+    if (!bus) return
     const t0 = bus.ctx.currentTime + 0.03
     const src = bus.ctx.createBufferSource()
     src.buffer = bus.woodTap
@@ -1084,9 +1110,8 @@ class GalaxyAudio {
 
   /** Entering a planet: gentle ascending 3-note shimmer strictly from the active chord */
   playLaunch() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || !bus.samples.length || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Launch', 0.32)
+    if (!bus || !bus.samples.length) return
     const chord = this.currentBar().chord
     const t0 = bus.ctx.currentTime + 0.04
     const notes = [chord[0], chord[2], chord[chord.length - 1] + 12]
@@ -1097,9 +1122,8 @@ class GalaxyAudio {
 
   /** Leaving a planet back to orbit: airy descending 2-note release strictly from the active chord */
   playDepart() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || !bus.samples.length || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Depart', 0.28)
+    if (!bus || !bus.samples.length) return
     const chord = this.currentBar().chord
     const t0 = bus.ctx.currentTime + 0.04
     schedulePianoNote(bus, chord[chord.length - 1], t0, 0.26, 1.4, true, 0.85, 'sfx')
@@ -1108,9 +1132,8 @@ class GalaxyAudio {
 
   /** Critter greeting: joyful consonant 2-note pair drawn from the active chord */
   playCritter(langIndex: number) {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || !bus.samples.length || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Critter', 0.19)
+    if (!bus || !bus.samples.length) return
     const chord = this.currentBar().chord
     const i1 = langIndex % chord.length
     const i2 = (i1 + 2) % chord.length
@@ -1123,9 +1146,8 @@ class GalaxyAudio {
 
   /** Soft tactile hop: light boot spring + gentle upward air puff (pure foley, zero piano clash) */
   playJump() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Jump', 0.13)
+    if (!bus) return
     const t0 = bus.ctx.currentTime + 0.025
 
     const tap = bus.ctx.createBufferSource()
@@ -1160,9 +1182,8 @@ class GalaxyAudio {
 
   /** Grounded footstep landing: soft grass thump or crisp brook water droplets (pure foley) */
   playLand(wet: boolean) {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Land', 0.12)
+    if (!bus) return
     const t0 = bus.ctx.currentTime + 0.025
     if (wet) {
       const swish = bus.ctx.createBufferSource()
@@ -1216,9 +1237,8 @@ class GalaxyAudio {
   }
 
   playRocketRev() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('RocketRev', 0.52)
+    if (!bus) return
     const t0 = bus.ctx.currentTime + 0.035
     const src = bus.ctx.createBufferSource()
     src.buffer = bus.airBuf
@@ -1247,9 +1267,8 @@ class GalaxyAudio {
 
   /** Crisp dual-leaf mechanical camera shutter (pure foley) */
   playShutter() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('Shutter', 0.15)
+    if (!bus) return
     const t0 = bus.ctx.currentTime + 0.025
     ;[
       [0, 1.85, 1350, 0.22],
@@ -1272,9 +1291,8 @@ class GalaxyAudio {
   }
 
   playStarBorn() {
-    if (!this.enabled) return
-    const bus = this.ensure()
-    if (!bus || !bus.samples.length || (bus.ctx as AudioContext).state !== 'running') return
+    const bus = this.effectBus('StarBorn', 0.13)
+    if (!bus || !bus.samples.length) return
     const piece = PIECES[this.playingTheme]
     const idx = this.starNoteIdx % piece.scale.length
     this.starNoteIdx++

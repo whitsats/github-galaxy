@@ -65,8 +65,9 @@ function sampleTrail(trail: TrailState, backDist: number, out: T.Vector3): boole
   return true
 }
 
-function useAstronaut(avatar: string | undefined, pilot: boolean) {
+function useAstronaut(avatar: string | undefined, pilot: boolean, enabled = true) {
   const actor = useMemo(() => {
+    if (!enabled) return null
     const model = createAstronaut(avatar, { visitor: !pilot })
     model.root.traverse((m) => {
       if (m instanceof T.Mesh && !m.material.transparent) {
@@ -75,20 +76,25 @@ function useAstronaut(avatar: string | undefined, pilot: boolean) {
       }
     })
     return model
-  }, [avatar, pilot])
-  useEffect(() => () => release(actor.root), [actor])
+  }, [avatar, pilot, enabled])
+  useEffect(
+    () => () => {
+      if (actor) release(actor.root)
+    },
+    [actor],
+  )
   return actor
 }
 
 export function useCrew(props: SceneProps) {
-  const traveler = useAstronaut(props.visitor, false)
-  const pilot = useAstronaut(props.avatar, true)
+  const traveler = useAstronaut(props.visitor, false)!
+  const pilot = useAstronaut(props.avatar, true, !props.isSelfGalaxy)
   const { gl, camera, scene } = useThree()
   useEffect(() => {
     // Submit the visor, portrait and suit shaders while the planet is being
     // prepared. They share the real lighting and environment of the stage.
     gl.compile(traveler.root, camera, scene)
-    gl.compile(pilot.root, camera, scene)
+    if (pilot) gl.compile(pilot.root, camera, scene)
   }, [gl, camera, scene, traveler, pilot, props.low])
   return { traveler, pilot }
 }
@@ -107,7 +113,7 @@ function Walker({
   crewPos,
   pilot = false,
 }: {
-  actor: ReturnType<typeof useAstronaut>
+  actor: ReturnType<typeof createAstronaut>
   props: SceneProps
   theme: ReturnType<typeof themeOf>
   repoUrl: string
@@ -171,7 +177,7 @@ function Walker({
       if (props.time >= 0) feet.current.visible = false
       return
     }
-    const { input, reduce, ui, phase, phaseStart, time, poseMode } = props
+    const { input, reduce, ui, phase, phaseStart, time, poseMode, isSelfGalaxy: solo } = props
     const {
       normal,
       x,
@@ -210,9 +216,8 @@ function Walker({
     }
 
     const flight = arriving ? flightAt(now - phaseStart) : null
-    // Both Host (pilot) and Explorer (!pilot) ride the rocket down together, stay inside until touchdown,
-    // then emerge cleanly from the landed rocket doorway one right after the other!
-    const exit = flight ? (pilot ? flight.pilotExit : flight.visitorExit) : 1
+    // The single traveler gets the full disembark window and the central lane.
+    const exit = flight ? (solo ? flight.crew : pilot ? flight.pilotExit : flight.visitorExit) : 1
     if (arriving && exit <= 0.001) {
       feet.current.visible = false
       state.initialized = false
@@ -285,18 +290,18 @@ function Walker({
 
     let stepDist = 0
     let walkDrive = 0
-    let desiredHeading = pilot ? -0.48 : 0.24
+    let desiredHeading = solo ? 0 : pilot ? -0.48 : 0.24
     const didReset = input.reset !== state.reset
 
     if (arriving) {
-      // Both Host (pilot, first) and Explorer (!pilot, second) step cleanly out of the landed rocket doorway.
+      // Aim the hatch at the walker's reserved spot.
       delta.copy(goal).sub(pad.dir)
       delta.addScaledVector(pad.dir, -delta.dot(pad.dir))
       if (delta.lengthSq() < 1e-8) delta.copy(fallback)
       delta.normalize()
       side.crossVectors(pad.dir, delta).normalize()
       const rimStep = pad.radius * 0.72 + bodyR * 0.28
-      const laneOffset = (pilot ? 0.028 : -0.028) * (1 - exit)
+      const laneOffset = solo ? 0 : (pilot ? 0.028 : -0.028) * (1 - exit)
       hatch.copy(pad.dir).addScaledVector(delta, rimStep).addScaledVector(side, laneOffset).normalize()
 
       const prevX = normal.x,
@@ -309,7 +314,7 @@ function Walker({
 
       normal.copy(hatch).lerp(goal, exit).normalize()
       resolveOnSphere(normal, exitObstacles, bodyR, fallback)
-      if (!pilot) {
+      if (!pilot && !solo) {
         trail.explorer.copy(normal)
         trail.points.length = 0
         trail.points.push(normal.clone())
@@ -321,15 +326,6 @@ function Walker({
       }
       state.initialized = true
       state.reset = input.reset
-
-      if (crewPos) {
-        if (pilot) {
-          crewPos.current.pilot.copy(normal)
-          crewPos.current.ready = true
-        } else {
-          crewPos.current.explorer.copy(normal)
-        }
-      }
 
       inv.copy(terrain.quaternion).invert()
       world.copy(normal).applyQuaternion(terrain.quaternion)
@@ -404,7 +400,7 @@ function Walker({
       state.reset = input.reset
 
       // Record explorer breadcrumb trail for single-file companion following.
-      if (!pilot) {
+      if (!pilot && !solo) {
         trail.explorer.copy(normal)
         if (snap || trail.reset !== input.reset || !trail.points.length) {
           trail.points.length = 0
@@ -414,17 +410,8 @@ function Walker({
           trail.points.unshift(normal.clone())
           if (trail.points.length > TRAIL_LIMIT) trail.points.pop()
         }
-        if (!snap && stepDist / elapsed > 0.12 && stepDist > 0.0014) {
-          trail.lastMoveMs = now
-        }
       }
-
-      if (pilot && crewPos) {
-        crewPos.current.pilot.copy(normal)
-        crewPos.current.ready = true
-      } else if (!pilot && crewPos) {
-        crewPos.current.explorer.copy(normal)
-      }
+      if (!pilot && !snap && stepDist / elapsed > 0.12 && stepDist > 0.0014) trail.lastMoveMs = now
 
       inv.copy(terrain.quaternion).invert()
       world.copy(normal).applyQuaternion(terrain.quaternion)
@@ -444,12 +431,12 @@ function Walker({
       walkDrive = snap || stepDist <= 0.0012 ? 0 : clamp((smoothSpeed - 0.085) / 0.34)
       if (poseMode) {
         // Face straight into the orbiting photo camera with a subtle warm inward duo lean.
-        desiredHeading = pilot ? -0.16 : 0.16
+        desiredHeading = solo ? 0 : pilot ? -0.16 : 0.16
       } else if (walkDrive > 0.15 && smoothSpeed > 0.09) {
         desiredHeading = Math.atan2(velSmooth.dot(x), velSmooth.dot(z))
       } else if (!snap && !reduce && now - trail.lastMoveMs > 1800) {
         // During idle chats between the two astronauts, turn gently to look at each other.
-        if (cycleSec >= 7 && cycleSec < 10) {
+        if (!solo && cycleSec >= 7 && cycleSec < 10) {
           desiredHeading = pilot ? -0.78 : 0.72
         } else if (stepDist <= 0.0012) {
           desiredHeading = state.walking > 0.05 ? state.bearing : desiredHeading
@@ -460,6 +447,14 @@ function Walker({
       }
     }
 
+    // The explorer drives critter proximity and photo framing, even without a host.
+    if (crewPos) {
+      if (pilot) crewPos.current.pilot.copy(normal)
+      else {
+        crewPos.current.explorer.copy(normal)
+        crewPos.current.ready = true
+      }
+    }
     state.lastPhase = phase
 
     const u = clamp((now - input.jump) / 650)
@@ -557,7 +552,7 @@ function Walker({
     } else if (pilot && !reduce && (arriving || now - phaseStart < 1750)) {
       action = 'wave'
     } else if (idleLong) {
-      if (cycleSec >= 7 && cycleSec < 10) {
+      if (!solo && cycleSec >= 7 && cycleSec < 10) {
         action = pilot && cycleSec < 8.4 ? 'point' : 'chat'
       } else if (cycleSec >= 16 && cycleSec < 19) {
         action = Math.floor(rest / 20) % 2 ? (pilot ? 'wave' : 'cheer') : 'stargaze'
@@ -667,20 +662,22 @@ export function Walkers({
         trail={trail}
         crewPos={crewPos}
       />
-      <Walker
-        actor={crew.pilot}
-        tracks={tracks}
-        props={props}
-        theme={theme}
-        repoUrl={repo.url}
-        planet={planet}
-        pad={pad}
-        probe={probe}
-        target={target}
-        trail={trail}
-        crewPos={crewPos}
-        pilot
-      />
+      {crew.pilot && (
+        <Walker
+          actor={crew.pilot}
+          tracks={tracks}
+          props={props}
+          theme={theme}
+          repoUrl={repo.url}
+          planet={planet}
+          pad={pad}
+          probe={probe}
+          target={target}
+          trail={trail}
+          crewPos={crewPos}
+          pilot
+        />
+      )}
     </>
   )
 }

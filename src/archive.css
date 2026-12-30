@@ -186,11 +186,13 @@
   margin: 5px 0 0;
   color: var(--ink);
   font-size: clamp(20px, 2vw, 28px);
-  line-height: 1.15;
+  line-height: 1.25;
   font-weight: 880;
   overflow-wrap: anywhere;
-  max-height: 2.3em;
-  overflow-y: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .archive-top > button,
 .archive-controls button {
@@ -253,11 +255,6 @@
   color: #202654;
   border-color: transparent;
 }
-.archive-actions .archive-enter {
-  color: var(--gold);
-  background: #ffce6c14;
-  border-color: #ffda855c;
-}
 .archive-people {
   margin-top: 12px;
   scroll-margin-top: 12px;
@@ -271,11 +268,15 @@
   gap: 4px 8px;
 }
 .crew-card {
-  --trim: #60e3d2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   min-width: 0;
   text-align: center;
 }
-.crew-card > button:first-child {
+.crew-card .crew-profile {
+  display: inline-flex;
+  align-items: center;
   width: 100%;
   padding: 2px 2px 4px;
   justify-content: flex-start;
@@ -284,16 +285,23 @@
   border-radius: 16px;
   background: radial-gradient(ellipse at 50% 40%, #7590f838, transparent 68%);
 }
-.crew-card:nth-child(3n + 2) {
-  --trim: #ffb567;
+.crew-profile[role='group']:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
 }
-.crew-card:nth-child(3n) {
-  --trim: #c9aeff;
+.crew-profile strong {
+  color: #ffce8a;
+  font-weight: 850;
 }
 .crew-suit {
-  width: clamp(62px, 9vh, 80px);
+  width: clamp(70px, 10vh, 96px);
+  aspect-ratio: 1;
   max-width: 100%;
+  flex: none;
   color: var(--trim);
+}
+canvas.crew-suit {
+  background: radial-gradient(ellipse 35% 5% at 50% 94%, #050b27b0, transparent);
 }
 .crew-directory {
   display: flex;
@@ -314,8 +322,8 @@
   border-radius: 12px;
 }
 .crew-directory button,
-.crew-more,
-.crew-meet {
+.archive .crew-more,
+.crew-card .crew-meet {
   border-radius: 22px;
   min-height: 29px;
   padding: 5px 8px;
@@ -326,7 +334,8 @@
 .crew-more {
   margin: 6px 0;
 }
-.crew-meet {
+.crew-card .crew-meet {
+  margin-top: auto;
   margin-bottom: 4px;
 }
 .crew-meet:hover,
@@ -355,15 +364,20 @@
   color: var(--trim);
 }
 .crew-lineup small {
+  display: flex;
+  justify-content: center;
+  column-gap: 5px;
+  flex-wrap: wrap;
+  white-space: nowrap;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-.crew-lineup button:is(:hover, :focus-visible) .crew-name {
+.crew-profile:is(:hover, :focus-visible) .crew-name {
   border-color: var(--trim);
   background: #102549;
 }
 @media (prefers-reduced-motion: no-preference) {
-  main:not(.reduced) .crew-lineup button:is(:hover, :focus-visible) .crew-arm {
+  main:not(.reduced) .crew-profile:is(:hover, :focus-visible) .crew-arm {
     transform-origin: 68px 62px;
     animation: crew-wave 1.2s ease-in-out;
   }
@@ -377,11 +391,6 @@
   40%,
   70% {
     transform: rotate(-58deg);
-  }
-}
-@media (max-width: 1180px) {
-  .archive-actions:has(> :nth-child(4)) > * {
-    flex: 1 0 44%;
   }
 }
 
@@ -577,7 +586,7 @@
 }
 
 @media (hover: hover) {
-  .archive :is(a, button):not(:disabled):hover {
+  .archive :is(a, button):not(:disabled, .crew-profile):hover {
     filter: brightness(1.2);
   }
   .archive-event:hover,

@@ -1,21 +1,109 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as T from 'three'
-import { createRoomModel } from './roomModel'
+import { prepareRoomModel } from './roomModel'
 import { createAstronaut } from './mascots'
 import { release } from './galaxy'
 import { ContactShadows } from './contactShadows'
 import { Companion, PassingStar } from './RoomCrew'
+import { crewTrim, type RosterMember } from './roster'
 import { crewX, crewZ, nearbyExhibit, roomStep, stops, type Exhibit, type RoomVisit } from './room'
 import { RoomCamera, roomScale } from './RoomCamera'
 import { gestureAt, starPass } from './gestures'
 import type { SceneProps } from './Stage'
 
-export default function Interior({ visit, data }: { visit: RoomVisit; data: SceneProps }) {
+// Own exactly one room per location. No avatar textures are loaded until
+// someone walks in, and swapping groups reuses the same three seat colours.
+function prepareInterior(kind: RoomVisit['kind']) {
+  function* assemble() {
+    const room = yield* prepareRoomModel(kind)
+    yield
+    const hero = createAstronaut(undefined, { visitor: true, chart: true, swappable: true })
+    return { room, hero }
+  }
+  const work = assemble()
+  let step: ReturnType<typeof work.next> | undefined
+  const suits = new Map<string, ReturnType<typeof createAstronaut>>()
+  function suit(trim: string) {
+    const cached = suits.get(trim)
+    if (cached) return cached
+    const actor = createAstronaut(undefined, { trim, swappable: true })
+    suits.set(trim, actor)
+    return actor
+  }
+  return {
+    advance(members?: RosterMember[]) {
+      if (!step?.done) step = work.next()
+      else if (members) {
+        const missing = members.map(crewTrim).find((trim) => !suits.has(trim))
+        if (missing) suit(missing)
+      }
+      return !step?.done
+    },
+    read() {
+      while (!step?.done) step = work.next()
+      return step.value
+    },
+    suit,
+    dispose() {
+      if (step?.done) {
+        release(step.value.room)
+        release(step.value.hero.root)
+      }
+      for (const actor of suits.values()) release(actor.root)
+    },
+  }
+}
+
+export default function Interior({ data }: { data: SceneProps }) {
+  const kind = data.phase === 'cover' ? 'cabin' : 'archive'
+  const assets = useMemo(() => prepareInterior(kind), [kind])
+  const visit = data.room
+  const entering = visit?.entering != null
+  useEffect(() => () => assets.dispose(), [assets])
+  // At most one assembly per idle frame. A browser can issue several idle
+  // callbacks back to back, starving animation without the frame boundary.
+  const warming = !visit && !data.paused
+  useEffect(() => {
+    if (!warming || !window.requestIdleCallback) return
+    let idle = 0
+    let frame = requestAnimationFrame(schedule)
+    function schedule() {
+      idle = requestIdleCallback(() => {
+        if (assets.advance()) frame = requestAnimationFrame(schedule)
+      })
+    }
+    return () => {
+      cancelAnimationFrame(frame)
+      cancelIdleCallback(idle)
+    }
+  }, [assets, warming])
+  // Assemble the occupied seats over the door swing. Instant entry can
+  // finish any remaining work in read() without waiting for an idle frame.
+  useFrame(() => {
+    if (visit && entering) assets.advance(visit.members)
+  })
+  if (!visit || entering) return null
+  return (
+    <group visible={data.time < 0}>
+      <OccupiedRoom visit={visit} data={data} assets={assets} />
+    </group>
+  )
+}
+
+function OccupiedRoom({
+  visit,
+  data,
+  assets,
+}: {
+  visit: RoomVisit
+  data: SceneProps
+  assets: ReturnType<typeof prepareInterior>
+}) {
   const { kind, members, onNear, onExhibit, blocked } = visit
   const { reduce, input } = data
-  const room = useMemo(() => createRoomModel(kind), [kind])
-  const hero = useMemo(() => createAstronaut(data.visitor, { visitor: true, chart: true }), [data.visitor])
+  const { room, hero } = assets.read()
+  useLayoutEffect(() => hero.setPortrait(data.visitor), [hero, data.visitor])
   const shadows = useMemo(() => {
     const shade = new ContactShadows(16)
     for (const stop of stops[kind]) {
@@ -25,8 +113,6 @@ export default function Interior({ visit, data }: { visit: RoomVisit; data: Scen
     shade.commit(true)
     return shade
   }, [kind])
-  useEffect(() => () => release(room), [room])
-  useEffect(() => () => release(hero.root), [hero])
   useEffect(() => () => release(shadows), [shadows])
   const player = useMemo(
     () => ({
@@ -119,7 +205,7 @@ export default function Interior({ visit, data }: { visit: RoomVisit; data: Scen
   }, -2)
   return (
     <group scale={roomScale}>
-      {visit.entering == null && data.time < 0 && <RoomCamera visit={visit} data={data} player={player} />}
+      {data.time < 0 && <RoomCamera visit={visit} data={data} player={player} />}
       <primitive object={room} />
       <primitive object={shadows} />
       <primitive object={hero.root} scale={0.56} />
@@ -153,6 +239,7 @@ export default function Interior({ visit, data }: { visit: RoomVisit; data: Scen
       {members.map((member, i) => (
         <Companion
           key={i}
+          astronaut={assets.suit(crewTrim(member, i))}
           seat={i}
           count={members.length}
           member={member}

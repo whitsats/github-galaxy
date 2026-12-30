@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type FocusEvent,
   type PointerEvent,
 } from 'react'
 import {
@@ -23,7 +24,7 @@ import {
   Plus,
   X,
 } from 'lucide-react'
-import { percent, seedOf, themeOf, planetScale, type Repo, type Universe } from './model'
+import { percent, seedOf, themeOf, planetScale, type Repo, type Theme, type Universe } from './model'
 import { miniature } from './portrait'
 import { sound } from './sound'
 import { GalaxyRenderer, type TrailNode } from './Nebula'
@@ -32,12 +33,15 @@ import {
   DEFAULT_DIST,
   DEFAULT_ELEV,
   DEFAULT_ROLL,
+  HOME_ORBIT,
   MAX_ELEV,
   MIN_ELEV,
   clamp,
   fitGalaxyMetrics,
+  placeHome,
   projectGalaxy,
   type GalaxyCamera,
+  type GalaxyPoint,
 } from './galaxy3d'
 import './atlas.css'
 
@@ -49,6 +53,7 @@ type Props = {
   current: Repo
   onChoose: (repo: Repo, origin?: { x: number; y: number }) => void
   onClose: () => void
+  onHome?: () => void
   onList: () => void
   seen: string[]
   stars: string[]
@@ -57,6 +62,7 @@ type Props = {
 type Point = { x: number; y: number }
 type View = Point & { zoom: number }
 const home: View = { x: 0, y: 0, zoom: 1 }
+const portId = 'home'
 const day = 86400000
 const iso = (t: number) => new Date(t * day).toISOString().slice(0, 10)
 
@@ -77,7 +83,7 @@ function spiral(repos: Repo[]) {
     }
     return false
   }
-  return sorted.map((repo, i) => {
+  const positions = sorted.map((repo, i) => {
     const date = Math.floor(Date.parse(repo.createdAt) / day)
     const gap = i ? Math.min(1.1, (date - previous) / 300) : 0
     previous = date
@@ -92,6 +98,19 @@ function spiral(repos: Repo[]) {
     cells.set(cell, [...(cells.get(cell) || []), p])
     return { ...p, date, repo, seed: seedOf(repo.url), theme: themeOf(repo) }
   })
+  const xs = positions.map((p) => p.x)
+  const ys = positions.map((p) => p.y)
+  const cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0
+  const cy = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0
+  const maxR = Math.max(0.8, ...positions.map((p) => Math.hypot(p.x - cx, p.y - cy)))
+  const points = positions.map(({ x, y, seed, ...p }) => ({
+    ...p,
+    seed,
+    gx: (x - cx) / maxR,
+    gz: (y - cy) / maxR,
+    gy: (((seed % 31) - 15) / 15) * 0.052,
+  }))
+  return { points, maxR }
 }
 
 export default function Atlas({
@@ -102,12 +121,15 @@ export default function Atlas({
   current,
   onChoose,
   onClose,
+  onHome,
   onList,
   seen,
   stars,
   reduce,
 }: Props) {
-  const points = useMemo(() => spiral(universe.repos), [universe.repos])
+  const { points, maxR } = useMemo(() => spiral(universe.repos), [universe.repos])
+  const hasPort = !!onHome
+  const port = useMemo(() => (hasPort ? placeHome(points) : null), [points, hasPort])
   const dates = useMemo(() => [...new Set(points.map((p) => p.date))], [points])
   const years = useMemo(() => [...new Set(dates.map((d) => iso(d).slice(0, 4)))], [dates])
   const now = Math.max(Math.floor(Date.now() / day), dates.at(-1) ?? 0)
@@ -193,28 +215,23 @@ export default function Atlas({
   if (!closing) stableUrlRef.current = current.url
   const displayUrl = stableUrlRef.current
 
-  const { planets, maxR, trailNodes } = useMemo(() => {
-    const xs = points.map((p) => p.x)
-    const ys = points.map((p) => p.y)
-    const cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0
-    const cy = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0
-    const maxR = Math.max(0.8, ...points.map((p) => Math.hypot(p.x - cx, p.y - cy)))
+  const { planets, trailNodes } = useMemo(() => {
     const planets = points
       .filter((p) => p.date <= date)
       .map((p) => {
-        const gx = (p.x - cx) / maxR
-        const gz = (p.y - cy) / maxR
-        const gy = (((p.seed % 31) - 15) / 15) * 0.052 + (p.repo.url === displayUrl ? 0.026 : 0)
+        const gy = p.gy + (p.repo.url === displayUrl ? 0.026 : 0)
         const scale = Math.pow(planetScale(p.repo), 0.72) * (p.repo.url === displayUrl ? 1.1 : 1)
-        return { ...p, gx, gy, gz, scale }
+        return { ...p, gy, scale }
       })
     const trailNodes: TrailNode[] = planets.map((p) => [p.gx, p.gy, p.gz] as const)
-    return { planets, maxR, trailNodes }
+    return { planets, trailNodes }
   }, [points, date, displayUrl])
 
-  const metrics = useMemo(() => fitGalaxyMetrics(w, h, DEFAULT_ELEV), [w, h])
+  const extent = hasPort ? HOME_ORBIT : 1
+  const metrics = useMemo(() => fitGalaxyMetrics(w, h, DEFAULT_ELEV, extent), [w, h, extent])
   const unit = (metrics.radius * view.zoom) / (maxR + 0.25)
   const diameter = clamp(unit * 0.48, 12, 62)
+  const portWidth = clamp(diameter * 1.8, 46, Math.min(94, w / 5, h * 0.32))
   const labelWidth = clamp(unit * 0.98, 58, 162)
   const compact = labelWidth < 94 && unit > 64
   const hideNames = unit < 50
@@ -224,6 +241,9 @@ export default function Atlas({
   // Keep latest render parameters in a ref so the 60fps loop never tears down on zoom/pan.
   const liveRef = useRef({
     diameter,
+    port,
+    portWidth,
+    extent,
     w,
     h,
     fullW,
@@ -241,6 +261,9 @@ export default function Atlas({
   })
   liveRef.current = {
     diameter,
+    port,
+    portWidth,
+    extent,
     w,
     h,
     fullW,
@@ -258,10 +281,10 @@ export default function Atlas({
   }
 
   const buildCam = useCallback((): GalaxyCamera => {
-    const { w: cw, h: ch, metrics: m, view: v } = liveRef.current
+    const { w: cw, h: ch, metrics: m, view: v, extent } = liveRef.current
     const cs = camState.current
     // Keep base scale stable near default/edge-on tilt, and gently fit inside viewport when tilted toward top-down.
-    const elevFit = cs.elev > DEFAULT_ELEV ? fitGalaxyMetrics(cw, ch, cs.elev) : m
+    const elevFit = cs.elev > DEFAULT_ELEV ? fitGalaxyMetrics(cw, ch, cs.elev, extent) : m
     const radius = Math.min(m.radius, elevFit.radius) * v.zoom
     const cyBase = cs.elev > DEFAULT_ELEV ? elevFit.cy : m.cy
     return {
@@ -285,6 +308,8 @@ export default function Atlas({
         offX: ox,
         offY: oy,
         planets: list,
+        port,
+        portWidth,
         trailNodes: trail,
         loginSeed: seed,
         currentUrl,
@@ -321,20 +346,14 @@ export default function Atlas({
         rendererRef.current.draw(canvasCam, seed, trail, still ? 0 : nowMs * 0.001)
       }
 
-      for (let i = 0; i < list.length; i++) {
-        const p = list[i]
-        const el = worldEls.get(p.repo.url)
-        if (!el) continue
+      const drawNode = (p: GalaxyPoint, id: string, size: number, halo: 'home' | Theme) => {
+        const el = worldEls.get(id)
+        if (!el) return
         const pr = projectGalaxy(p.gx, p.gy, p.gz, cam, 1)
         const pScale = clamp(pr.persp, 0.68, 1.38)
-        const isHovered = hoveredUrl.current === p.repo.url
-        const isChosen = p.repo.url === currentUrl
-        rendererRef.current?.drawHalo(
-          pr.x + ox,
-          pr.y + oy,
-          liveRef.current.diameter * p.scale * pScale,
-          isChosen ? 'current' : p.theme,
-        )
+        const isHovered = hoveredUrl.current === id
+        const isChosen = id === currentUrl
+        rendererRef.current?.drawHalo(pr.x + ox, pr.y + oy, size * pScale, isChosen ? 'current' : halo)
 
         el.style.transform =
           'translate3d(' +
@@ -349,11 +368,19 @@ export default function Atlas({
         el.style.opacity =
           isHovered || isChosen ? '1' : clamp(0.74 + (pr.depth + 1) * 0.15, 0.72, 1).toFixed(3)
 
-        const flipUp = pr.y > Math.max(ch / 2, ch - 132) ? '1' : '0'
+        // Keep the port label outside the spiral, unless the edge would clip it.
+        const margin = (portWidth * 0.3 + 23) * pScale
+        const above =
+          id === portId
+            ? pr.y >= margin && (pr.y < cam.cy || pr.y > ch - margin)
+            : pr.y > Math.max(ch / 2, ch - 132)
+        const flipUp = above ? '1' : '0'
         if (el.dataset.flip !== flipUp) el.dataset.flip = flipUp
         const edge = pr.x < 112 ? 'l' : pr.x > cw - 112 ? 'r' : ''
         if (el.dataset.edge !== edge) el.dataset.edge = edge
       }
+      for (const p of list) drawNode(p, p.repo.url, liveRef.current.diameter * p.scale, p.theme)
+      if (port) drawNode(port, portId, portWidth, 'home')
     },
     [buildCam, worldEls],
   )
@@ -363,7 +390,24 @@ export default function Atlas({
     if (closing) return
     if (hoveredUrl.current && !worldEls.has(hoveredUrl.current)) hoveredUrl.current = null
     paintFrame(performance.now(), 0)
-  }, [paintFrame, closing, w, h, fullW, fullH, offX, offY, view, planets, loginSeed, displayUrl, reduce, forming, worldEls])
+  }, [
+    paintFrame,
+    closing,
+    w,
+    h,
+    fullW,
+    fullH,
+    offX,
+    offY,
+    view,
+    planets,
+    port,
+    loginSeed,
+    displayUrl,
+    reduce,
+    forming,
+    worldEls,
+  ])
 
   // Layout has already drawn the first frame. Let it reach the screen before rotating.
   useEffect(() => {
@@ -494,6 +538,31 @@ export default function Atlas({
     }
   }
 
+  function nodeControls(id: string, { gx, gy, gz }: GalaxyPoint) {
+    const leave = () => {
+      if (hoveredUrl.current === id) hoveredUrl.current = null
+    }
+    return {
+      ref(el: HTMLButtonElement | null) {
+        if (el) worldEls.set(id, el)
+        else worldEls.delete(id)
+      },
+      onPointerEnter() {
+        hoveredUrl.current = id
+      },
+      onPointerLeave: leave,
+      onBlur: leave,
+      onFocus(e: FocusEvent<HTMLButtonElement>) {
+        hoveredUrl.current = id
+        if (!e.currentTarget.matches(':focus-visible')) return
+        const pr = projectGalaxy(gx, gy, gz, buildCam(), 1)
+        if (pr.x < 32 || pr.y < 32 || pr.x > w - 32 || pr.y > h - 50) {
+          setView((v) => bounded({ ...v, x: v.x + (w / 2 - pr.x), y: v.y + (h / 2 - pr.y) }))
+        }
+      },
+    }
+  }
+
   const visibleYear = iso(date).slice(0, 4)
   const dateText = iso(date).replaceAll('-', '.')
   useLayoutEffect(() => {
@@ -547,7 +616,9 @@ export default function Atlas({
             <span className="atlas-owner" title={'@' + universe.login}>
               @{universe.login}
             </span>
-            <span>· {planets.length} / {points.length} 颗星球</span>
+            <span>
+              · {planets.length} / {points.length} 颗星球
+            </span>
             <span className="atlas-guide">· 拖拽旋转 3D 星系</span>
           </div>
         </div>
@@ -572,15 +643,29 @@ export default function Atlas({
         onLostPointerCapture={up}
         onWheel={(e) => {
           const rect = e.currentTarget.getBoundingClientRect()
-          zoomAt(
-            Math.exp(-clamp(e.deltaY, -100, 100) * 0.002),
-            e.clientX - rect.left,
-            e.clientY - rect.top,
-          )
+          zoomAt(Math.exp(-clamp(e.deltaY, -100, 100) * 0.002), e.clientX - rect.left, e.clientY - rect.top)
         }}
       >
         <div className="atlas-clip">
-          {visiblePlanets.map(({ repo, gx, gy, gz, seed, scale }) => {
+          {onHome && port && w > 1 && h > 1 && (
+            <button
+              {...nodeControls(portId, port)}
+              className="atlas-home"
+              aria-label="我的基地"
+              title="回到我的基地"
+              style={{ '--d': portWidth + 'px' } as CSSProperties}
+              onClick={(e) => {
+                if (!e.detail || !drag.current.moved) onHome()
+              }}
+            >
+              <span className="atlas-body">
+                <img draggable={false} alt="" src="./portraits/base.webp" />
+              </span>
+              <span className="atlas-name">我的基地</span>
+            </button>
+          )}
+          {visiblePlanets.map((point) => {
+            const { repo, seed, scale } = point
             const src = miniature(repo, universe.snapshot)
             const info = repo.languages
               .slice(0, 3)
@@ -601,10 +686,7 @@ export default function Atlas({
             return (
               <button
                 key={repo.url}
-                ref={(el) => {
-                  if (el) worldEls.set(repo.url, el)
-                  else worldEls.delete(repo.url)
-                }}
+                {...nodeControls(repo.url, point)}
                 className={
                   'atlas-world' +
                   (compact ? ' atlas-wrap' : '') +
@@ -621,24 +703,6 @@ export default function Atlas({
                     '--stagger': -(seed % 3500) + 'ms',
                   } as CSSProperties
                 }
-                onPointerEnter={() => {
-                  hoveredUrl.current = repo.url
-                }}
-                onPointerLeave={() => {
-                  if (hoveredUrl.current === repo.url) hoveredUrl.current = null
-                }}
-                onFocus={(e) => {
-                  hoveredUrl.current = repo.url
-                  if (e.currentTarget.matches(':focus-visible')) {
-                    const pr = projectGalaxy(gx, gy, gz, buildCam(), 1)
-                    if (pr.x < 32 || pr.y < 32 || pr.x > w - 32 || pr.y > h - 50) {
-                      setView((v) => bounded({ ...v, x: v.x + (w / 2 - pr.x), y: v.y + (h / 2 - pr.y) }))
-                    }
-                  }
-                }}
-                onBlur={() => {
-                  if (hoveredUrl.current === repo.url) hoveredUrl.current = null
-                }}
                 onClick={(e) => {
                   if (!e.detail || !drag.current.moved) {
                     const rect = e.currentTarget.getBoundingClientRect()

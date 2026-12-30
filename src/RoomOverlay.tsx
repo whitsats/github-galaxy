@@ -35,7 +35,7 @@ type Props = {
 
 export function RoomOverlay({ room, w, crew, near, highlight, exit, toggleView }: Props) {
   const { kind, members, onExhibit, onTravel } = room
-  const count = Math.ceil(crew.all.length / groupSize)
+  const count = Math.ceil(crew.seats.length / groupSize)
   return (
     <section
       className="room-overlay"
@@ -65,21 +65,29 @@ export function RoomOverlay({ room, w, crew, near, highlight, exit, toggleView }
             </button>
           )
         })}
-      {members.map(({ login, contributions }, i) => (
+      {members.map(({ login, contributions, isHost }, i) => (
         <button
           key={login}
-          className="room-name"
+          className={isHost ? 'room-name room-host' : 'room-name'}
           id={'companion-' + i}
-          aria-label={'@' + login}
-          title={`拜访 @${login}` + (contributions != null ? ` · ${contributions} 次贡献` : '')}
+          aria-label={(isHost ? '星系主人 ' : '') + '@' + login}
+          title={
+            (isHost ? '星系主人 ' : '拜访 ') +
+            '@' +
+            login +
+            (contributions != null ? ` · ${contributions} 次贡献` : '')
+          }
           onMouseEnter={() => highlight(login)}
           onMouseLeave={() => highlight()}
           onFocus={() => highlight(login)}
           onBlur={() => highlight()}
-          onClick={() => onTravel(login)}
+          onClick={() => (isHost ? highlight(login) : onTravel(login))}
         >
-          <span>@{login.slice(0, -2)}</span>
-          {login.slice(-2)}
+          {isHost && <small>星系主人</small>}
+          <span className="room-handle">
+            <span>@{login.slice(0, -2)}</span>
+            {login.slice(-2)}
+          </span>
         </button>
       ))}
       <div className="room-help">
@@ -106,7 +114,9 @@ export function RoomOverlay({ room, w, crew, near, highlight, exit, toggleView }
         ) : (
           <span>
             {room.closeUp
-              ? '拖动视角 · 点铭牌拜访'
+              ? members.some((m) => !m.isHost)
+                ? '拖动视角 · 点铭牌拜访'
+                : '拖动视角 · 点主人打招呼'
               : w >= 650
                 ? 'W A S D 或点地板走动　拖动视角　E 查看　Esc 出门'
                 : '点地板走动 · 拖动视角 · 轻触展品查看'}

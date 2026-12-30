@@ -3,7 +3,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { locals } from '../src/sites'
 import { marks, lang, graphUser, type Repo } from '../src/model'
 import { createCritter } from '../src/critters'
-import { createBird } from '../src/mascots'
+import { createBird, createShip } from '../src/mascots'
+import { BASE_PAD_X, createBasePort } from '../src/spaceport'
+import { panorama } from './panorama'
 import { buildPlanet, release } from '../src/galaxy'
 import { groundCover } from '../src/finishes'
 import { portraitName, stampName } from '../src/portrait'
@@ -53,6 +55,20 @@ export function portraits() {
     scene.remove(prop)
     release(prop)
   }
+  // Bake the same base and docked rocket as the cover into an atlas sprite.
+  const port = createBasePort()
+  const ship = createShip()
+  ship.userData.flame.visible = false
+  ship.position.set(BASE_PAD_X, 0.018 + 0.375 * 0.91, -0.02)
+  ship.rotation.z = Math.PI / 2
+  ship.scale.setScalar(0.375)
+  port.root.rotation.x = 0.22
+  port.root.add(ship)
+  const dock = new T.Group()
+  dock.add(port.root)
+  shoot('base', dock, false, 256)
+  output['cabin-window'] = panorama(false)
+  output['archive-window'] = panorama(true)
   for (const name of [...Object.keys(marks), 'other']) shoot(portraitName(name), createCritter(name))
   for (const theme of ['forest', 'peach', 'ice', 'empty'] as const) {
     const languages =

@@ -71,8 +71,10 @@ try {
       await at('next', '.next', 1300)
       await at('prev', '.prev', 1400)
       await at('flight', '.launch', 2460)
-      await at('archive', '.groundnav .gold', 1300)
+      await at('archive room', '.groundnav .gold', 1400)
+      await at('timeline', '#room-timeline', 1300)
       await at('close', '.archive-top button', 1100)
+      await at('leave room', '.room-top button', 750)
       await at('return', '.groundTop button', 1150)
     }
     await at('atlas', fromBase ? '.arrive-hero .gold' : '.dock button', 1800)
