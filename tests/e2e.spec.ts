@@ -256,7 +256,7 @@ test('guests explore public repositories without identity requests and can opt i
   await expect(tokenDialog).toBeVisible()
   await expect(tokenDialog.locator('a.token-link')).toHaveAttribute(
     'href',
-    /github\.com\/settings\/tokens\/new.*scopes=$/,
+    /github\.com\/settings\/personal-access-tokens\/new\?name=CodeOrbit&starring=write$/,
   )
   await page.getByRole('button', { name: '关闭', exact: true }).click()
   const username = page.getByRole('textbox', { name: '目的地 GitHub 用户名' })
@@ -517,10 +517,7 @@ test('real canvas clicks reach the bird, collection cabin and residents', async 
   const speciesTag = page.locator('#room-species')
   const beforePress = await speciesTag.boundingBox()
   expect(beforePress).not.toBeNull()
-  await page.mouse.move(
-    beforePress!.x + beforePress!.width / 2,
-    beforePress!.y + beforePress!.height / 2,
-  )
+  await page.mouse.move(beforePress!.x + beforePress!.width / 2, beforePress!.y + beforePress!.height / 2)
   await page.mouse.down()
   const duringPress = await speciesTag.boundingBox()
   await page.mouse.up()
@@ -604,13 +601,20 @@ test('archive seats change groups, search across pages and return to the planet'
   await page.getByLabel('在室内见 @author-106').click()
   await expect(seats).toHaveText(['@author-105', '@author-106', '@author-107'])
   await page.locator('#room-timeline').click()
-  await expect(archive(page).getByRole('tab', { name: /仓库时间线/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(archive(page).getByRole('tab', { name: /仓库时间线/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
   await expect(archive(page).locator('.archive-people')).toHaveCount(0)
   await expect(archive(page).getByRole('slider')).toBeVisible()
-  await archive(page).getByRole('tab', { name: /贡献者/ }).click()
+  await archive(page)
+    .getByRole('tab', { name: /贡献者/ })
+    .click()
   await expect(archive(page).locator('.archive-timeline')).toHaveCount(0)
   await expect(archive(page).locator('.archive-people')).toBeVisible()
-  await archive(page).getByRole('tab', { name: /仓库时间线/ }).click()
+  await archive(page)
+    .getByRole('tab', { name: /仓库时间线/ })
+    .click()
   await expect(archive(page).getByRole('slider')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(seats.last()).toBeVisible()
@@ -747,7 +751,9 @@ test('fork history shows its origin, paginates and preserves the selected event 
   await expect(archive(page).locator('.archive-window')).toContainText('101 / 637')
   await expect(older).toHaveCount(0)
   await expect(selected).toHaveAttribute('href', href!)
-  await archive(page).getByRole('tab', { name: /贡献者/ }).click()
+  await archive(page)
+    .getByRole('tab', { name: /贡献者/ })
+    .click()
   await expect(archive(page).locator('.archive-timeline')).toHaveCount(0)
   await expect(page.locator('.crew-card svg.crew-suit')).toHaveCount(2)
   await expect(page.locator('.crew-card canvas')).toHaveCount(0)
@@ -932,4 +938,163 @@ test.describe('mobile touch screen', () => {
     await page.locator('.goodbye .gold').tap()
     await expect(page.getByRole('heading', { name: '星码漫游' })).toBeVisible()
   })
+})
+
+test('Star from the archive updates the same planet without changing the local heart', async ({ page }) => {
+  await signedInGalaxy(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  let marked = false
+  const methods: string[] = []
+  let reads = 0
+  await page.route('**/user/starred/rose/world-001', async (r) => {
+    const method = r.request().method()
+    methods.push(method)
+    if (method === 'PUT') marked = true
+    if (method === 'DELETE') marked = false
+    return r.fulfill({ headers: cors, status: method === 'GET' && !marked ? 404 : 204 })
+  })
+  await page.route('**/repos/rose/world-001', (r) =>
+    r.fulfill({
+      headers: cors,
+      json: { html_url: 'https://github.com/rose/world-001', stargazers_count: 17 },
+    }),
+  )
+  await page.route('**/repos/rose/world-001/readme', (r) => {
+    reads++
+    return r.fulfill({
+      headers: cors,
+      json: {
+        encoding: 'base64',
+        path: 'docs/README.md',
+        html_url: 'https://github.com/rose/world-001/blob/main/docs/README.md',
+        content: Buffer.from(
+          [
+            '# 星球之书',
+            '## 安装',
+            '',
+            '| A | B |',
+            '| - | - |',
+            '| 1 | 2 |',
+            '',
+            '[文档](guide.md)',
+            '[另一颗星球](https://github.com/lily/world-002)',
+            '[不安全](javascript:alert(1))',
+            '',
+            '<script>window.unsafe=true</script>',
+          ].join('\n'),
+        ).toString('base64'),
+      },
+    })
+  })
+  await page.goto('/?user=rose&repo=world-001')
+  await page.locator('main.ready .launch').click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await expect(page.locator('.groundTop .repo-star')).toContainText('17')
+  await page.getByRole('button', { name: '进入档案馆' }).click()
+  expect(reads).toBe(0)
+  await page.locator('#room-readme').click()
+  const panel = archive(page)
+  await expect(panel.locator('.book-body h1')).toHaveText('星球之书')
+  await expect(panel.locator('td').last()).toHaveText('2')
+  await expect(panel.getByRole('link', { name: '文档' })).toHaveAttribute(
+    'href',
+    'https://github.com/rose/world-001/blob/main/docs/guide.md',
+  )
+  await expect(panel.getByRole('link', { name: '不安全' })).toHaveCount(0)
+  await expect(panel.locator('script')).toHaveCount(0)
+  await panel.getByLabel('README 目录').selectOption({ label: '安装' })
+  await panel.getByRole('button', { name: /^GitHub Star / }).click()
+  await expect(panel.locator('.repo-star')).toContainText('18')
+  await page.keyboard.press('Escape')
+  await page.locator('.room-top button').click()
+  await expect(page.locator('.groundTop .repo-star')).toContainText('已 Star')
+  await page.getByRole('button', { name: /取消 GitHub Star/ }).click()
+  await expect(page.locator('.groundTop .repo-star')).toContainText('17')
+  await expect(page.getByRole('button', { name: '取消收藏', exact: true })).toBeVisible()
+  expect(methods).toEqual(['GET', 'PUT', 'DELETE'])
+  await page.getByRole('button', { name: '进入档案馆' }).click()
+  await page.locator('#room-readme').click()
+  await panel.getByRole('button', { name: '飞往 lily/world-002' }).click()
+  await expect(focused(page)).toHaveText('world-002')
+  expect(reads).toBe(1)
+})
+
+test('constellations, shared Stars and language filters travel only to eligible public projects', async ({
+  page,
+}) => {
+  await signedInGalaxy(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const items = publicRepos('rose', 7).map((r, i) => ({
+    ...r,
+    owner: { login: 'rose' },
+    visibility: 'public',
+    private: false,
+    stargazers_count: 36 + i,
+    language: i > 3 ? 'TypeScript' : 'Python',
+  }))
+  const secret = { ...items[0], name: 'secret', html_url: 'https://github.com/rose/secret', private: true }
+  let pages = 0
+  await page.route('**/user/starred?*', (r) => {
+    pages++
+    return r.fulfill({
+      headers: cors,
+      json: r.request().url().endsWith('page=2')
+        ? items.slice(4)
+        : [...items.slice(0, 4), ...Array(96).fill(secret)],
+    })
+  })
+  await page.route('**/users/lily/starred?*', (r) =>
+    r.fulfill({
+      headers: cors,
+      json: [items[2], items[4], { ...items[1], name: 'extra', html_url: 'https://github.com/rose/extra' }],
+    }),
+  )
+  await page.goto('/?user=lily&repo=world-001')
+  await page.getByRole('button', { name: '星图', exact: true }).click()
+  await page.getByRole('button', { name: '同好航线' }).click()
+  await expect(page.locator('.route-list li')).toHaveCount(3)
+  await page.locator('.star-tabs').getByText('我的星座').click()
+  await expect(page.locator('.route-list li')).toHaveCount(4)
+  await page.getByRole('button', { name: '加载更多 Star' }).click()
+  await expect(page.locator('.route-list li')).toHaveCount(7)
+  await expect(page.locator('.star-field > button')).toHaveCount(7)
+  await expect(page.locator('.route-list')).not.toContainText('secret')
+  await page.locator('.star-tabs').getByText('共同 Star').click()
+  await expect(page.locator('.route-list li')).toHaveCount(2)
+  await page.getByLabel('星座语言').selectOption('TypeScript')
+  await expect(page.locator('.route-list li')).toHaveCount(1)
+  await page.locator('.star-field > button').click()
+  await expect(page.locator('.groundTop')).toContainText('world-005')
+  await expect(page.locator('.groundTop')).toContainText('已 Star')
+  await page.locator('.route-controls button').first().click()
+  await expect(page.locator('.route-list [aria-current]')).toContainText('world-005')
+  expect(pages).toBe(2)
+})
+
+test('read-only Token keeps browsing when a Star fails, with a single prefilled link under settings', async ({
+  page,
+}) => {
+  await signedInGalaxy(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/user/starred/rose/world-001', (r) =>
+    r.fulfill({
+      headers: cors,
+      status: r.request().method() === 'GET' ? 404 : 403,
+      json: { message: 'Resource not accessible by personal access token' },
+    }),
+  )
+  await page.goto('/?user=rose&repo=world-001')
+  await page.locator('main.ready .launch').click()
+  await page.getByRole('button', { name: /^GitHub Star / }).click()
+  await expect(page.locator('.groundTop .repo-star a')).toHaveAttribute(
+    'href',
+    'https://github.com/rose/world-001',
+  )
+  await expect(page.locator('.toast')).toContainText('Starring')
+  await page.getByRole('button', { name: '旅行设置' }).click()
+  await page.getByRole('button', { name: /GitHub Token 授权/ }).click()
+  await expect(page.locator('.token-profile')).toContainText('@traveler')
+  await page.getByRole('button', { name: '更换 Token' }).click()
+  await expect(page.locator('.token-panel a')).toHaveCount(1)
+  await expect(page.locator('.token-panel a')).toHaveAttribute('href', /starring=write/)
 })

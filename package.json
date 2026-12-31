@@ -16,9 +16,13 @@
   "dependencies": {
     "@fontsource-variable/nunito": "^5.2.7",
     "@react-three/fiber": "9.4.2",
+    "github-slugger": "^2.0.0",
     "lucide-react": "0.562.0",
+    "mdast-util-to-string": "^4.0.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "three": "0.180.0"
   },
   "devDependencies": {

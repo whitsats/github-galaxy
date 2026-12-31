@@ -20,7 +20,7 @@ test('the closest display responds from the centre aisle and from behind the cre
   assert.equal(nearbyExhibit('cabin', 0, 1), undefined)
   assert.equal(nearbyExhibit('cabin', 0, -0.7), 'stamps')
   assert.equal(nearbyExhibit('cabin', 0.02, -0.7), 'album')
-  assert.equal(nearbyExhibit('archive', 0, -0.7), undefined)
+  assert.equal(nearbyExhibit('archive', 0, -0.7), 'readme')
   assert.equal(nearbyExhibit('archive', -2.9, -0.35), 'timeline')
   assert.equal(nearbyExhibit('archive', 2.9, -0.35), 'crew')
 })

@@ -22,9 +22,21 @@ import {
   Pause,
   Play,
   Plus,
+  Star,
+  Telescope,
   X,
 } from 'lucide-react'
-import { percent, seedOf, themeOf, planetScale, type Repo, type Theme, type Universe } from './model'
+import {
+  percent,
+  seedOf,
+  themeOf,
+  planetScale,
+  starLight,
+  type Repo,
+  type Theme,
+  type Universe,
+} from './model'
+import { starState } from './api'
 import { miniature } from './portrait'
 import { sound } from './sound'
 import { GalaxyRenderer, type TrailNode } from './Nebula'
@@ -55,6 +67,7 @@ type Props = {
   onClose: () => void
   onHome?: () => void
   onList: () => void
+  onStars: () => void
   seen: string[]
   stars: string[]
   reduce: boolean
@@ -123,6 +136,7 @@ export default function Atlas({
   onClose,
   onHome,
   onList,
+  onStars,
   seen,
   stars,
   reduce,
@@ -143,7 +157,7 @@ export default function Atlas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<GalaxyRenderer | null>(null)
   const close = useRef<HTMLButtonElement>(null)
-  const listButton = useRef<HTMLButtonElement>(null)
+  const firstButton = useRef<HTMLButtonElement>(null)
   const nowButton = useRef<HTMLButtonElement>(null)
   const selectedYear = useRef<HTMLButtonElement>(null)
   const worldEls = useRef(new Map<string, HTMLButtonElement>()).current
@@ -587,7 +601,7 @@ export default function Atlas({
         e.stopPropagation()
         if (e.ctrlKey || e.metaKey || e.altKey) return
         if (e.key === 'Tab') {
-          const first = listButton.current
+          const first = firstButton.current
           const last = nowButton.current
           if (e.target === (e.shiftKey ? first : last)) {
             e.preventDefault()
@@ -622,7 +636,16 @@ export default function Atlas({
             <span className="atlas-guide">· 拖拽旋转 3D 星系</span>
           </div>
         </div>
-        <button className="atlas-list" ref={listButton} onClick={onList}>
+        <button
+          className="atlas-social"
+          ref={firstButton}
+          onClick={onStars}
+          aria-label={onHome ? '我的星座' : '同好航线'}
+        >
+          <Telescope size={18} />
+          <span>{onHome ? '我的星座' : '同好航线'}</span>
+        </button>
+        <button className="atlas-list" onClick={onList}>
           <ListFilter size={18} />
           仓库列表
         </button>
@@ -674,12 +697,15 @@ export default function Atlas({
             const chosen = displayUrl === repo.url
             const isSaved = stars.includes(repo.url),
               visited = seen.includes(repo.url)
+            const { starred, count = repo.stargazerCount } = starState(repo)
             const name =
               repo.name +
               ' · ' +
               repo.createdAt.slice(0, 10) +
               (info ? ' · ' + info : '') +
               (repo.isFork ? ' · Fork' : '') +
+              (count == null ? '' : ' · ' + count + ' Star') +
+              (starred ? ' · 已 Star' : '') +
               (isSaved ? ' · 已收藏' : '') +
               (visited ? ' · 已到访' : '')
             const d = diameter * scale
@@ -714,7 +740,18 @@ export default function Atlas({
                 }}
               >
                 <span className="atlas-body">
-                  <img className="atlas-orb" draggable={false} alt="" src={src} />
+                  <img
+                    className="atlas-orb"
+                    draggable={false}
+                    alt=""
+                    src={src}
+                    style={
+                      count
+                        ? { filter: 'drop-shadow(0 0 ' + starLight(count) * 12 + 'px #ffda83bd)' }
+                        : undefined
+                    }
+                  />
+                  {starred && <Star className="atlas-star" fill="currentColor" />}
                   {repo.isFork && !universe.snapshot && !src.startsWith('data:') && (
                     <i className="atlas-ring" />
                   )}
@@ -731,6 +768,12 @@ export default function Atlas({
                   {repo.name}
                   <small>{repo.createdAt.slice(0, 10)}</small>
                   {info && <small>{info}</small>}
+                  {count != null && (
+                    <small>
+                      ★ {count.toLocaleString('zh-CN')}
+                      {starred ? ' · 已 Star' : ''}
+                    </small>
+                  )}
                 </span>
               </button>
             )

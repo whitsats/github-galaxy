@@ -32,7 +32,18 @@ export function RoomCamera({ visit, data, player }: Props) {
   useLayoutEffect(() => {
     const previous = get().camera
     set({ camera })
-    return () => set({ camera: previous })
+    return () => {
+      // A resize indoors only updates the active perspective camera.
+      if (previous instanceof T.OrthographicCamera) {
+        const { width, height } = get().size
+        previous.left = -width / 2
+        previous.right = width / 2
+        previous.top = height / 2
+        previous.bottom = -height / 2
+        previous.updateProjectionMatrix()
+      }
+      set({ camera: previous })
+    }
   }, [camera, get, set])
   useFrame((_, dt) => {
     const mix = reduce ? 1 : 1 - Math.exp(-Math.min(dt, 0.06) * 6)

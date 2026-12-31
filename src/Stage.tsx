@@ -3,6 +3,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useLayoutEffect,
   useEffect,
   useMemo,
   useRef,
@@ -35,7 +36,9 @@ import { distantPlanet, glowTexture, luckyStar, release, v } from './galaxy'
 import { createAstronaut, createShip, createBird } from './mascots'
 import { gestureAt } from './gestures'
 import { arriveAt, clamp, departAt, easeInterval, flightAt, type UI, type Phase } from './layout'
-import { planetScale, themeOf, type Repo, type Theme } from './model'
+import { planetScale, starLight, themeOf, type Repo, type Theme } from './model'
+import { starState } from './api'
+import { starShape } from './mascotGeometry'
 import type { SkyMood } from './critterTalk'
 import { sound } from './sound'
 
@@ -249,6 +252,86 @@ function Lights({ span, low, mood }: { span: number; low: boolean; mood: SkyMood
 }
 
 const moteGeo = new T.OctahedronGeometry(0.015, 0)
+
+// One draw call for the glow's stars, independent of terrain and collision geometry.
+function Starlight({ level, reduce, low }: { level: number; reduce: boolean; low: boolean }) {
+  const n = Math.ceil(level * (low ? 16 : 54))
+  const mesh = useRef<T.InstancedMesh>(null!)
+  const shape = useMemo(() => starShape(1, 4, 0.32), [])
+  useLayoutEffect(() => {
+    const dummy = new T.Object3D()
+    for (let i = 0; i < n; i++) {
+      const theta = i * 2.39996,
+        r = 1.13 + ((i * 19) % 31) * 0.009
+      dummy.position.set(cos(theta) * r, sin(theta) * r, -0.38)
+      dummy.scale.setScalar(i % 6 === 0 ? 0.036 : 0.009 + 0.007 * (i % 3))
+      dummy.updateMatrix()
+      mesh.current.setMatrixAt(i, dummy.matrix)
+    }
+    mesh.current.instanceMatrix.needsUpdate = true
+  }, [n])
+  useFrame(({ clock }) => {
+    mesh.current.rotation.z = reduce ? 0 : clock.elapsedTime * 0.025
+  })
+  return (
+    <instancedMesh ref={mesh} args={[undefined, undefined, n]} frustumCulled={false}>
+      <shapeGeometry args={[shape]} />
+      <meshBasicMaterial color="#ffe9a2" transparent opacity={0.85} depthWrite={false} />
+    </instancedMesh>
+  )
+}
+
+function RoofStar({
+  house,
+  from,
+  litAt,
+  reduce,
+  close,
+}: {
+  house: T.Vector3
+  from: T.Vector3
+  litAt?: number
+  reduce: boolean
+  close: boolean
+}) {
+  const star = useModel(luckyStar, [])
+  const group = useRef<T.Group>(null!)
+  const shine = useRef<T.Sprite>(null!)
+  const halo = useMemo(glowTexture, [])
+  const origin = useMemo(() => from.clone().normalize(), [litAt])
+  useFrame(({ clock, camera }) => {
+    const body = group.current
+    if (!body.parent) return
+    const t = reduce ? 0 : clock.elapsedTime
+    const elapsed = litAt == null || reduce ? 3 : (performance.now() - litAt) / 1000
+    const progress = easeInterval(elapsed, 0, 0.85)
+    body.position
+      .copy(origin)
+      .lerp(house, progress)
+      .normalize()
+      .multiplyScalar(1.18 + 0.48 * progress + 0.28 * sin(PI * progress) + 0.018 * sin(2 * t))
+    body.parent.getWorldQuaternion(body.quaternion).invert().multiply(camera.quaternion)
+    star.rotation.y = t === 0 ? 0 : sin(t * 1.5) * 0.37 + 2 * PI * progress
+    const flash = sin(PI * clamp((elapsed - 0.6) / 0.8))
+    body.scale.setScalar((close ? 0.063 : 0.084) + 0.014 * flash)
+    shine.current.scale.setScalar(4 + 5 * flash)
+  })
+  return (
+    <group ref={group}>
+      <primitive object={star} />
+      <sprite ref={shine}>
+        <spriteMaterial
+          map={halo}
+          color="#ffd66f"
+          transparent
+          opacity={0.83}
+          depthWrite={false}
+          blending={T.AdditiveBlending}
+        />
+      </sprite>
+    </group>
+  )
+}
 
 function MicroClimate({
   theme,
@@ -586,6 +669,12 @@ function Landscape({
   const padContact = useRef(0)
   const dockedRef = useRef(false)
   const reactTimes = useRef<Record<string, number>>({})
+  const { count = repo.stargazerCount, starred, litAt } = starState(repo)
+  const light = starLight(count)
+  useEffect(() => {
+    if (!main || !litAt || reduce || performance.now() - litAt > 1300) return
+    for (const resident of cluster) reactTimes.current[resident.id] = litAt + 380
+  }, [litAt, cluster, main, reduce])
   const crewPosRef = useRef({ explorer: v(0, 1, 0), pilot: v(0.15, 0.98, 0).normalize(), ready: false })
   const nearIdRef = useRef<string | null>(null)
   const pendingTalkRef = useRef<string | null>(null)
@@ -1068,18 +1157,28 @@ function Landscape({
   return (
     <group ref={ref}>
       <mesh position={[0, 0, -1.08]}>
-        <planeGeometry args={[4.15, 4.15]} />
+        <planeGeometry args={[4.15 + light, 4.15 + light]} />
         <meshBasicMaterial
           map={halo}
           color={theme === 'forest' ? '#56ddcd' : theme === 'ice' ? '#64b9ff' : '#ff9bce'}
           transparent
-          opacity={0.32}
+          opacity={0.32 + light * 0.54}
           depthWrite={false}
           blending={T.AdditiveBlending}
         />
       </mesh>
+      {light > 0 && !toGround && <Starlight level={light} reduce={reduce} low={props.low} />}
       <group ref={terrain} userData={{ planetSurface: true }}>
         <primitive object={planet} />
+        {starred && (
+          <RoofStar
+            house={house}
+            from={crewPosRef.current.explorer}
+            litAt={litAt}
+            reduce={reduce}
+            close={toGround}
+          />
+        )}
         {main && toGround && phase === 'walk' && !props.poseMode && !repo.isEmpty && (
           <group onClick={() => props.onOpenArchive?.()}>
             <mesh position={house.clone().multiplyScalar(1.17)}>

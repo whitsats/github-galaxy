@@ -1,7 +1,34 @@
-import type { StarRoute } from './api'
+import type { StarRoute, RouteStop, StarSource } from './api'
 import type { Universe } from './model'
 
 export type Journey = { route: StarRoute; index: number }
+
+export function routeName(source?: StarSource) {
+  return !source
+    ? '热门航线'
+    : source.kind === 'mine'
+      ? '我的星座'
+      : source.kind === 'shared'
+        ? '共同 Star'
+        : '同好航线'
+}
+
+export function starStops(source: StarSource, mine: RouteStop[], theirs: RouteStop[], language: string) {
+  const matching =
+    source.kind === 'shared' ? new Set(mine.map((stop) => stop.repo.url.toLowerCase())) : undefined
+  const seen = new Set<string>()
+  return (source.kind === 'mine' ? mine : theirs).filter(({ repo }) => {
+    const key = repo.url.toLowerCase()
+    if (
+      seen.has(key) ||
+      (matching && !matching.has(key)) ||
+      (language && repo.languages[0]?.name !== language)
+    )
+      return false
+    seen.add(key)
+    return true
+  })
+}
 
 // A route stop already contains enough public metadata to land. Only load
 // the owner's complete catalog when explicitly opening their star map.

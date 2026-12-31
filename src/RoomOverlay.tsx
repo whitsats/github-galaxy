@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Globe2,
   Images,
+  History,
   PawPrint,
   UsersRound,
   ZoomIn,
@@ -20,7 +21,8 @@ const icons = {
   stamps: Globe2,
   album: Images,
   species: PawPrint,
-  timeline: BookOpenText,
+  timeline: History,
+  readme: BookOpenText,
   crew: UsersRound,
 }
 type Props = {

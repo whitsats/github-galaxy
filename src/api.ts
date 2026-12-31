@@ -6,6 +6,8 @@ import {
   link,
   marks,
   sortRepos,
+  repositoryTarget,
+  starCount,
   validName,
   type Universe,
   type Repo,
@@ -15,10 +17,8 @@ import {
 
 const GITHUB_API = 'https://api.github.com'
 
-/** Classic PAT link with empty scopes: read-only access to public repos, GraphQL & public profile */
 export const TOKEN_CREATE_URL =
-  'https://github.com/settings/tokens/new?description=CodeOrbit%20(Read-only)&scopes='
-export const FINE_GRAINED_TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new'
+  'https://github.com/settings/personal-access-tokens/new?name=CodeOrbit&starring=write'
 
 export type RateLimitInfo = {
   remaining: number
@@ -59,6 +59,37 @@ let lastRateLimit: RateLimitInfo | null = null
 let verification: AbortController | undefined
 let sessionController = new AbortController()
 
+// Viewer state belongs to the current credential only. Never put it in public
+// snapshots, IndexedDB, or a world recipe that might outlive the session.
+type StarState = { starred?: boolean; count?: number; pending?: boolean; litAt?: number }
+type StarAccess = 'unknown' | 'read' | 'write'
+const listeners = new Set<() => void>()
+const starStates = new Map<string, StarState>()
+let starAccess: StarAccess = 'unknown'
+let revision = 0
+let starWrites = 0
+export function subscribeStars(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+export const starRevision = () => revision
+export const authSession = () => sessionController.signal
+export const starPermission = () => starAccess
+export function starState(repo: Repo): StarState {
+  return starStates.get(repo.url.toLowerCase()) ?? {}
+}
+function publishStars() {
+  revision++
+  listeners.forEach((listener) => listener())
+}
+function readScopes(headers: Headers) {
+  const scope = headers.get('x-oauth-scopes')
+  if (scope == null || personalToken.startsWith('github_pat_')) return
+  starAccess = /(?:^|,\s*)(?:repo|public_repo)(?:,|$)/.test(scope) ? 'write' : 'read'
+}
+
 export const authMode = (): 'pat' | 'guest' => (personalToken ? 'pat' : 'guest')
 export const loggedIn = () => authMode() === 'pat'
 export const tokenRemembered = () => personalPersistent
@@ -72,6 +103,9 @@ function sessionSignal(signal?: AbortSignal) {
 function resetAuthSession() {
   sessionController.abort()
   sessionController = new AbortController()
+  starStates.clear()
+  starAccess = 'unknown'
+  publishStars()
   lastRateLimit = null
   for (const key of memory.keys()) if (key.startsWith('auth/')) memory.delete(key)
   for (const key of generations.keys()) if (key.startsWith('auth/')) generations.delete(key)
@@ -172,6 +206,7 @@ export async function connectPersonalToken(
       throw Error('无法识别该 Token 对应的 GitHub 账号，请重试。')
     }
     persistPersonalToken(token, remember)
+    readScopes(res.headers)
     recordHeadersRateLimit(res.headers)
     return { login: data.login, avatar_url: data.avatar_url, rateLimit: lastRateLimit }
   } finally {
@@ -239,7 +274,7 @@ const HISTORY_FIELDS = `
   }
 `
 
-function universeQuery(single: boolean, history: boolean) {
+function universeQuery(single: boolean, history: boolean, includeViewer: boolean) {
   const fragment = history ? 'PlanetHistory' : 'Planet'
   const repositories = single
     ? `repository(name: $repo, followRenames: false) { ...${fragment} }`
@@ -255,7 +290,8 @@ function universeQuery(single: boolean, history: boolean) {
       rateLimit { cost remaining limit resetAt }
     }
     fragment ${fragment} on Repository {
-      id name url description homepageUrl createdAt isArchived isFork isEmpty
+      id name url description homepageUrl createdAt isArchived isFork isEmpty stargazerCount
+      ${includeViewer ? 'viewerHasStarred' : ''}
       visibility owner { login } parent { nameWithOwner url visibility }
       primaryLanguage { name }
       languages(first: 25, orderBy: {field: SIZE, direction: DESC}) {
@@ -271,7 +307,10 @@ async function directGraphQL(
   single: boolean,
   history: boolean,
   signal: AbortSignal,
-) {
+  includeViewer = true,
+): Promise<any> {
+  signal.throwIfAborted()
+  const beforeWrites = starWrites
   const token = personalToken
   if (!token) throw Error('请先配置 GitHub Token。')
   const pending = AbortSignal.any([signal, AbortSignal.timeout(20000)])
@@ -285,7 +324,7 @@ async function directGraphQL(
       Accept: 'application/vnd.github+json',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ query: universeQuery(single, history), variables }),
+    body: JSON.stringify({ query: universeQuery(single, history, includeViewer), variables }),
   })
   pending.throwIfAborted()
   recordHeadersRateLimit(res.headers)
@@ -301,23 +340,57 @@ async function directGraphQL(
     if (json.errors.some((e: { type?: string }) => e.type === 'RATE_LIMITED')) {
       throw Error(rateLimitMessage(res.headers, lastRateLimit?.resetAt))
     }
+    if (
+      includeViewer &&
+      json.errors.some((e: { path?: unknown[] }) => e.path?.includes('viewerHasStarred'))
+    ) {
+      return directGraphQL(variables, single, history, signal, false)
+    }
     if (json.errors.some((e: { type?: string }) => e.type === 'NOT_FOUND')) {
       throw Error('没有找到这个 GitHub 用户或公开仓库。')
     }
     throw Error('部分公开记录暂时不可用。')
   }
+  const owner = json?.data?.user
+  if (owner && includeViewer && beforeWrites === starWrites) {
+    for (const node of single ? [owner.repository] : (owner.repositories?.nodes ?? [])) {
+      if (
+        typeof node?.viewerHasStarred !== 'boolean' ||
+        node.visibility !== 'PUBLIC' ||
+        node.url !== 'https://github.com/' + owner.login + '/' + node.name ||
+        starState(node).pending ||
+        (history && starState(node).starred != null)
+      )
+        continue
+      starStates.set(node.url.toLowerCase(), {
+        starred: node.viewerHasStarred,
+        count: starCount(node.stargazerCount),
+      })
+    }
+    publishStars()
+  }
   return json
 }
 
-async function request(path: string, signal: AbortSignal) {
+async function request(
+  path: string,
+  signal: AbortSignal,
+  options: {
+    method?: 'PUT' | 'DELETE'
+    missing?: boolean
+    star?: boolean
+  } = {},
+) {
+  signal.throwIfAborted()
   const pat = personalToken
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = { Accept: 'application/vnd.github+json' }
   if (pat) {
     headers.Authorization = 'Bearer ' + pat
-    headers.Accept = 'application/vnd.github+json'
   }
   const pending = AbortSignal.any([signal, AbortSignal.timeout(20000)])
   const res = await fetch(GITHUB_API + path, {
+    method: options.method,
+    redirect: options.method ? 'error' : 'follow',
     signal: pending,
     cache: 'no-store',
     credentials: 'omit',
@@ -326,10 +399,30 @@ async function request(path: string, signal: AbortSignal) {
   pending.throwIfAborted()
   // Search has a separate allowance. Do not replace the normal API quota in settings.
   if (!path.startsWith('/search/')) recordHeadersRateLimit(res.headers)
+  if (res.status === 404 && options.missing) return null
   if (res.status === 404) throw Error('没有找到这个 GitHub 用户或公开仓库。')
   if (res.status === 401 && pat) throw expiredToken()
+  if (
+    options.star &&
+    res.status === 403 &&
+    res.headers.get('x-ratelimit-remaining') !== '0' &&
+    !res.headers.has('retry-after')
+  ) {
+    const body = await res.json().catch(() => null)
+    pending.throwIfAborted()
+    if (/rate limit|abuse detection/i.test(body?.message)) throw Error(rateLimitMessage(res.headers))
+    if (/personal access token|insufficient.*permission/i.test(body?.message)) {
+      starAccess = 'read'
+      publishStars()
+    }
+    throw Error('GitHub 未允许此操作。请检查 Token 的 Starring 权限。')
+  }
   if (res.status === 403 || res.status === 429) {
     throw Error(rateLimitMessage(res.headers))
+  }
+  if (options.method || (options.star && path.startsWith('/user/starred/'))) {
+    if (res.status !== 204) throw Error('GitHub 尚未确认 Star，请稍后重试。')
+    return true
   }
   if (res.status === 204) return []
   // GitHub reports an uninitialized repository as a conflict on /commits.
@@ -342,12 +435,71 @@ async function request(path: string, signal: AbortSignal) {
   const data = await res.json()
   pending.throwIfAborted()
   if (data.errors?.length) throw Error('部分公开记录暂时不可用。')
+  if (path === '/user' && pat) readScopes(res.headers)
   return data
 }
 
 export async function userInfo(signal?: AbortSignal): Promise<{ login: string; avatar_url: string }> {
   if (!personalToken) throw Error('请先配置 GitHub Token。')
   return request('/user', sessionSignal(signal))
+}
+
+function repoPath(repo: Repo) {
+  const target = repositoryTarget(repo.url)
+  if (!target || target.name !== repo.name) throw Error('仓库地址无效，请刷新星图。')
+  return target.login + '/' + target.name
+}
+
+// A route or an already-open guest galaxy may not have the GraphQL viewer field.
+export async function checkStar(repo: Repo, cancel: AbortSignal) {
+  if (!loggedIn() || starState(repo).starred != null || starPermission() === 'read') return
+  const signal = sessionSignal(cancel)
+  const result = await request('/user/starred/' + repoPath(repo), signal, { star: true, missing: true })
+  signal.throwIfAborted()
+  if (starState(repo).starred != null || starState(repo).pending) return
+  starStates.set(repo.url.toLowerCase(), { ...starState(repo), starred: result === true })
+  publishStars()
+}
+
+export async function loadStarCount(repo: Repo, cancel: AbortSignal) {
+  if (repo.stargazerCount != null || starState(repo).count != null) return
+  const signal = sessionSignal(cancel)
+  const data = await request('/repos/' + repoPath(repo), signal)
+  signal.throwIfAborted()
+  const count = starCount(data?.stargazers_count)
+  if (count != null && !data.private && data.html_url === repo.url && starState(repo).count == null) {
+    starStates.set(repo.url.toLowerCase(), { ...starState(repo), count })
+    publishStars()
+  }
+}
+
+export async function setRepositoryStar(repo: Repo, starred: boolean) {
+  if (!loggedIn() || starAccess === 'read') throw Error('请在旅行设置中连接有 Starring 读写权限的 Token。')
+  const path = '/user/starred/' + repoPath(repo)
+  const key = repo.url.toLowerCase()
+  const signal = authSession()
+  const previous = starState(repo)
+  if (previous.pending || previous.starred == null || previous.starred === starred) return
+  starStates.set(key, { ...previous, pending: true })
+  publishStars()
+  try {
+    await request(path, signal, { method: starred ? 'PUT' : 'DELETE', star: true })
+    signal.throwIfAborted()
+    const count = starState(repo).count ?? repo.stargazerCount
+    starStates.set(key, {
+      starred,
+      count: count == null ? undefined : Math.max(0, count + (starred ? 1 : -1)),
+      litAt: starred ? performance.now() : undefined,
+    })
+    starAccess = 'write'
+    starWrites++
+    for (const key of memory.keys()) if (key.startsWith('auth/starred/')) memory.delete(key)
+  } finally {
+    if (!signal.aborted) {
+      if (starState(repo).pending) starStates.set(key, { ...starState(repo), pending: false })
+      publishStars()
+    }
+  }
 }
 
 async function graphDirect(login: string, signal: AbortSignal): Promise<Universe> {
@@ -376,6 +528,7 @@ function restRepo(n: any): Repo {
   return {
     name: n.name,
     url: n.html_url,
+    stargazerCount: starCount(n.stargazers_count),
     description: n.description || '',
     createdAt: n.created_at,
     homepageUrl: link(n.homepage),
@@ -425,7 +578,85 @@ async function guest(login: string, signal: AbortSignal): Promise<Universe> {
 }
 
 export type RouteStop = { login: string; avatarUrl: string; repo: Repo; stars: number }
-export type StarRoute = { language: string; stops: RouteStop[]; partial: boolean; fetched: number }
+export type StarSource = { kind: 'mine' | 'theirs' | 'shared'; login: string }
+export type StarRoute = {
+  language: string
+  stops: RouteStop[]
+  partial: boolean
+  fetched: number
+  source?: StarSource
+}
+
+type StarPage = { stops: RouteStop[]; next: number }
+// A missing login requests the authenticated viewer's own, potentially private profile.
+// Filter every page before caching so private repositories never become travel stops.
+export async function loadStarred(
+  login: string | undefined,
+  page: number,
+  cancel: AbortSignal,
+  refresh = false,
+): Promise<StarPage> {
+  if (login === undefined && !loggedIn()) throw Error('请先在旅行设置中连接 GitHub Token。')
+  if (login !== undefined && !validName(login)) throw Error('请输入正确的 GitHub 用户名。')
+  if (!Number.isSafeInteger(page) || page < 1) throw Error('无效的页码。')
+  const signal = sessionSignal(cancel)
+  const prefix = (loggedIn() ? 'auth/' : 'public-v3/') + 'starred/' + (login?.toLowerCase() ?? '@me') + '/'
+  const beforeWrites = starWrites
+  signal.throwIfAborted()
+  // On return from a flight restore all previously loaded pages, including the
+  // current stop. Only an explicit request for more can fetch another page.
+  if (!refresh) {
+    const stops: RouteStop[] = []
+    let next = page
+    while (next) {
+      const entry = memory.get(prefix + next)
+      if (!entry || Date.now() - entry.at >= 300000) break
+      const saved = entry.data as StarPage
+      stops.push(...saved.stops)
+      next = saved.next
+    }
+    if (next !== page) return { stops, next }
+  }
+  const path = login ? '/users/' + login : '/user'
+  const items = await request(
+    path + '/starred?sort=created&direction=desc&per_page=100&page=' + page,
+    signal,
+    { star: !login },
+  )
+  signal.throwIfAborted()
+  if (!Array.isArray(items)) throw Error('暂时无法读取 Star 列表。')
+  const stops: RouteStop[] = []
+  for (const item of items) {
+    const owner = item?.owner?.login
+    const stars = starCount(item?.stargazers_count)
+    if (
+      !owner ||
+      (item.private !== false && item.visibility !== 'public') ||
+      item.private ||
+      (item.visibility && item.visibility !== 'public') ||
+      stars == null ||
+      item.html_url !== 'https://github.com/' + owner + '/' + item.name ||
+      !repositoryTarget(item.html_url) ||
+      !Number.isFinite(Date.parse(item.created_at))
+    )
+      continue
+    const avatar = link(item.owner.avatar_url)
+    const avatarUrl =
+      avatar && new URL(avatar).origin === 'https://avatars.githubusercontent.com' ? avatar : './bird.png'
+    const repo = restRepo(item)
+    stops.push({ login: owner, avatarUrl, repo, stars })
+    if (!login && beforeWrites === starWrites && !starState(repo).pending)
+      starStates.set(repo.url.toLowerCase(), { ...starState(repo), starred: true, count: stars })
+  }
+  const value = { stops, next: items.length === 100 ? page + 1 : 0 }
+  if (beforeWrites === starWrites) {
+    // New Stars shift every subsequent page.
+    if (page === 1) for (const key of memory.keys()) if (key.startsWith(prefix)) memory.delete(key)
+    memory.set(prefix + page, { at: Date.now(), generation: 0, data: value })
+  }
+  if (!login) publishStars()
+  return value
+}
 
 export async function popularRoute(
   language: string,
@@ -535,6 +766,47 @@ function detailsFor(login: string, r: Repo) {
         return cache(key + kind, generation, data)
     },
   }
+}
+
+export type ReadmeFile = { text: string; path: string; htmlUrl: string; branch: string }
+export async function loadReadme(
+  login: string,
+  repo: Repo,
+  cancel: AbortSignal,
+): Promise<ReadmeFile | null> {
+  const signal = sessionSignal(cancel)
+  const path = repoPath(repo)
+  if (path !== login + '/' + repo.name) throw Error('请刷新星球后重试。')
+  const scope = detailsFor(login, repo)
+  const saved = await scope.get<ReadmeFile>('readme')
+  signal.throwIfAborted()
+  if (saved) return saved
+  const data = await request('/repos/' + path + '/readme', signal, { missing: true })
+  signal.throwIfAborted()
+  if (data === null) return null
+  if (
+    data.encoding !== 'base64' ||
+    typeof data.content !== 'string' ||
+    data.size > 1024 * 1024 ||
+    typeof data.path !== 'string' ||
+    data.content.length > 1500000
+  )
+    throw Error('这份 README 不适合在小屋里预览，请在 GitHub 查看。')
+  const bytes = Uint8Array.from(atob(data.content), (c) => c.charCodeAt(0))
+  const text = new TextDecoder().decode(bytes)
+  const htmlUrl = link(data.html_url)
+  const prefix = repo.url + '/blob/'
+  const original = htmlUrl?.startsWith(prefix) ? htmlUrl : undefined
+  const branch = original?.slice(prefix.length).split('/').slice(0, -data.path.split('/').length).join('/')
+  const file = {
+    text,
+    path: data.path,
+    branch: branch || repo.defaultBranch || 'HEAD',
+    htmlUrl: original ?? repo.url + '#readme',
+  }
+  await scope.put('readme', file)
+  signal.throwIfAborted()
+  return file
 }
 
 type RestCommit = {

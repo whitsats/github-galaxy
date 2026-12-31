@@ -1,5 +1,7 @@
 import {
   useState,
+  useCallback,
+  useSyncExternalStore,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -60,10 +62,23 @@ import {
   Images,
   Trash2,
   Smile,
+  Star,
+  Telescope,
 } from 'lucide-react'
 import { ARRIVE_MS, DEPART_MS, FLIGHT_MS, layout, clamp, type Phase } from './layout'
 import { portrait, miniature, useLiveMiniatures } from './portrait'
-import { percent, marks, planetScale, seedOf, themeOf, type Universe, type Repo, type Entry } from './model'
+import {
+  percent,
+  marks,
+  planetScale,
+  seedOf,
+  themeOf,
+  validName,
+  starLight,
+  type Universe,
+  type Repo,
+  type Entry,
+} from './model'
 import {
   SKY_LABELS,
   buildCritterSpeech,
@@ -86,7 +101,12 @@ import {
 import { sound } from './sound'
 import {
   TOKEN_CREATE_URL,
-  FINE_GRAINED_TOKEN_URL,
+  authSession,
+  starState,
+  starPermission,
+  starRevision,
+  subscribeStars,
+  type StarSource,
   connectPersonalToken,
   loadUser,
   loadPlanet,
@@ -100,16 +120,19 @@ import {
 import Sky, { OuterOrbit } from './Sky'
 import { prepareGalaxy } from './Nebula'
 import type { Motion, PhotoCam } from './Stage'
-import { entryMs, type RoomKind, type RoomVisit, type Exhibit } from './room'
+import { entryMs, type RoomKind, type RoomVisit, type Exhibit, type ArchiveTab } from './room'
 import './style.css'
 import { RoomOverlay } from './RoomOverlay'
 import { useRoster } from './useRoster'
 import { ownsGalaxy } from './roster'
-import { destination, nextStation, visitedByOwner, type Journey } from './itinerary'
+import { destination, nextStation, visitedByOwner, routeName, type Journey } from './itinerary'
 import Atlas from './Atlas'
+import StarAction from './StarAction'
+import './social.css'
 const Stage = lazy(() => import('./Stage'))
 const Archive = lazy(() => import('./Archive'))
 const Routes = lazy(() => import('./Routes'))
+const StarRoutes = lazy(() => import('./StarRoutes'))
 type Dialog =
   | 'atlas'
   | 'search'
@@ -120,6 +143,7 @@ type Dialog =
   | 'share'
   | 'help'
   | 'routes'
+  | 'constellation'
   | null
 type Destination = {
   user: string
@@ -245,6 +269,7 @@ function App() {
   const [uni, setUni] = useState<Universe>()
   const [journey, setJourney] = useState<Journey>()
   const [routeLanguage, setRouteLanguage] = useState('')
+  const [source, setSource] = useState<StarSource>({ kind: 'mine', login: 'whitsats' })
   const [message, tell] = useState(''),
     [fail, setFail] = useState(''),
     [loading, setLoading] = useState(false)
@@ -285,7 +310,7 @@ function App() {
   }, [entering])
   const [nearExhibit, setNearExhibit] = useState<Exhibit>()
   const [highlighted, highlight] = useState<string>()
-  const [showCrew, setShowCrew] = useState(false)
+  const [archiveTab, setArchiveTab] = useState<ArchiveTab>('timeline')
   const pickFace = (id: FaceId) => {
     setFace(id)
     setFacePop(performance.now())
@@ -329,6 +354,7 @@ function App() {
   const critterTurn = useRef<Record<string, number>>({})
   const newSpecies = useRef(new Set<string>())
   const [tokenInput, setTokenInput] = useState('')
+  const [replacing, setReplacing] = useState(false)
   const [tokenShow, setTokenShow] = useState(false)
   const [tokenRemember, setTokenRemember] = useState(() => tokenRemembered())
   const [tokenBusy, setTokenBusy] = useState(false)
@@ -370,11 +396,20 @@ function App() {
     repos = uni?.repos || [],
     n = repos.length
   const current = repos[index] as Repo | undefined
+  useSyncExternalStore(subscribeStars, starRevision)
+  const session = authSession()
   const signedIn = loggedIn()
+  useEffect(() => {
+    if (!signedIn && visitor) {
+      setVisitor(undefined)
+      if (face === 'github') setFace('cyber')
+      tell('GitHub 授权已失效，已切换到游客模式。')
+    }
+  }, [session, signedIn, visitor])
   const isSelfGalaxy = signedIn && !!uni && phase !== 'cover' && ownsGalaxy(visitor?.login, login)
   const brandGoesHome = isSelfGalaxy || !!journey || phase === 'arrive' || phase === 'bye'
   const crew = useRoster(
-    indoors === 'archive' || (time >= 0 && showCrew),
+    indoors === 'archive' || (time >= 0 && archiveTab === 'crew'),
     login,
     current,
     uni?.fetched ?? 0,
@@ -398,7 +433,13 @@ function App() {
   const selectedUrl = current?.url
   const exploring = phase === 'map' || phase === 'flight' || phase === 'walk'
   const marked = stars.includes(selectedUrl || '')
+  const starButton = current && <StarAction key={current.url} repo={current} tell={tell} reduce={reduce} />
   const nextStop = journey ? nextStation(journey.route, journey.index, seen) : -1
+  const journeyName = routeName(journey?.route.source)
+  useEffect(() => {
+    // A route derived from an account must not follow a replacement credential.
+    setJourney((old) => (old?.route.source && old.route.source.kind !== 'theirs' ? undefined : old))
+  }, [session])
   useEffect(() => {
     if (phase !== 'arrive' || dialog || !window.requestIdleCallback) return
     const idle = window.requestIdleCallback(() => prepareGalaxy(w, h, seedOf(login)))
@@ -457,6 +498,7 @@ function App() {
     setOnly(false)
   }
   const openTokenPanel = (backToSearch = false, retry?: Destination) => {
+    setReplacing(false)
     setTokenReturn({ backToSearch, retry })
     setTokenInput('')
     setTokenShow(false)
@@ -537,7 +579,7 @@ function App() {
   function phaseTo(value: Phase, settled = false) {
     setIndoors(undefined)
     setEntering(undefined)
-    setShowCrew(false)
+    setArchiveTab('timeline')
     const now = performance.now()
     if (value !== 'map') {
       setShowGate(false)
@@ -569,10 +611,22 @@ function App() {
   function chart() {
     open('atlas')
   }
+  function openStars(mine = false) {
+    const target = phase === 'cover' ? coverTarget.trim().replace(/^@/, '') : login
+    const owner = validName(target) ? target : 'whitsats'
+    setSource({ kind: mine || ownsGalaxy(visitor?.login, owner) ? 'mine' : 'theirs', login: owner })
+    open('constellation')
+  }
+  function openJourney() {
+    if (journey?.route.source) {
+      setSource(journey.route.source)
+      open('constellation')
+    } else open('routes')
+  }
   function home() {
     if (journey) {
       if (phase === 'flight') phaseTo('walk')
-      else open('routes')
+      else openJourney()
       return
     }
     if (!mute && (phase === 'walk' || phase === 'flight')) sound.playDepart()
@@ -598,11 +652,11 @@ function App() {
   }
   function visit() {
     if (webgl) changeRoom('archive')
-    else openArchive(false)
+    else openArchive('timeline')
   }
-  function openArchive(crew: boolean) {
+  function openArchive(tab: ArchiveTab) {
     if (!current) return
-    setShowCrew(crew)
+    setArchiveTab(tab)
     open(null)
     input.keys.clear()
     setTime(riverTime >= 0 ? riverTime : current.events.length - 1)
@@ -672,7 +726,7 @@ function App() {
     drag.current.id = -1
   }
   function exhibit(id: Exhibit) {
-    if (id === 'timeline' || id === 'crew') openArchive(id === 'crew')
+    if (id === 'timeline' || id === 'crew' || id === 'readme') openArchive(id)
     else openCabin(id)
   }
   const room: RoomVisit | undefined = indoors
@@ -691,6 +745,12 @@ function App() {
   function visitContributor(user: string) {
     if (!loading && !ownsGalaxy(user, login)) void travel(user)
   }
+  const visitLinkedRepo = useCallback(
+    (owner: string, name: string) => {
+      if (!loading) void travel(owner, name)
+    },
+    [loading, uni, visitor, phase, reduce, mute],
+  )
   function close() {
     if (albumView) {
       setAlbumView(null)
@@ -908,7 +968,7 @@ function App() {
         setTime(-1)
         phaseTo('walk')
         if (opts?.direct) {
-          setDialog('routes')
+          openJourney()
           tell(msg)
         } else {
           query(clean)
@@ -990,7 +1050,7 @@ function App() {
   useEffect(() => {
     if (!current || !exploring) return
     const ctrl = new AbortController(),
-      detail = archived
+      detail = archived && archiveTab === 'timeline'
     setPlanetErr('')
     setWaiting(detail && !current.history)
     const timer = setTimeout(
@@ -999,7 +1059,7 @@ function App() {
           .then((next) => {
             if (ctrl.signal.aborted || next === current) return
             setUni((u) => (u ? { ...u, repos: u.repos.map((r) => (r.url === next.url ? next : r)) } : u))
-            if (archived) setTime(next.events.length - 1)
+            if (detail) setTime(next.events.length - 1)
             if (detail && !next.history) setPlanetErr('只获取到部分公开事件')
           })
           .catch(() => {
@@ -1017,7 +1077,7 @@ function App() {
       clearTimeout(timer)
       ctrl.abort()
     }
-  }, [selectedUrl, archived, uni?.fetched, exploring, signedIn])
+  }, [selectedUrl, archived, archiveTab, uni?.fetched, exploring, session])
   useEffect(() => {
     if (phase === 'flight') {
       const remaining = Math.max(0, phaseStart + FLIGHT_MS - performance.now())
@@ -1212,6 +1272,7 @@ function App() {
   )
   const titles = {
     routes: '热门航线',
+    constellation: routeName(source),
     atlas: '时间星图',
     search: '探索其他宇宙',
     chart: '仓库星图',
@@ -1274,7 +1335,7 @@ function App() {
             ui={stage}
             snapshot={uni?.snapshot}
             greeting={ready ? greeting : 0}
-            paused={dialog === 'atlas' || dialog === 'routes'}
+            paused={dialog === 'atlas' || dialog === 'routes' || dialog === 'constellation'}
             repos={
               uni && (phase === 'map' || phase === 'flight' || phase === 'walk')
                 ? slots
@@ -1413,6 +1474,14 @@ function App() {
                 >
                   <Compass size={15} />
                   热门航线
+                </button>
+                <button
+                  className="cover-chip star-entry"
+                  disabled={loading}
+                  onClick={() => openStars(true)}
+                >
+                  <Telescope size={15} />
+                  我的星座
                 </button>
                 <span className="cover-quick-label">快捷星系</span>
                 {quickLogins.map((name) => (
@@ -1609,7 +1678,13 @@ function App() {
                         alt=""
                         src={miniature(r, uni?.snapshot)}
                         className="flat"
-                        style={{ width: rad * 2.79 }}
+                        style={{
+                          width: rad * 2.79,
+                          filter:
+                            'drop-shadow(0 0 ' +
+                            starLight(starState(r).count ?? r.stargazerCount) * 30 +
+                            'px #ffdc93)',
+                        }}
                       />
                     )}
                     <button
@@ -1626,6 +1701,12 @@ function App() {
                         <strong>{r.name}</strong>
                       </button>
                       <div className="languages">
+                        {main && (starState(r).count ?? r.stargazerCount) != null && (
+                          <span className="map-stars">
+                            <Star size={13} fill={starState(r).starred ? 'currentColor' : 'none'} />
+                            {(starState(r).count ?? r.stargazerCount)?.toLocaleString('zh-CN')}
+                          </span>
+                        )}
                         {r.languages.length ? (
                           r.languages.slice(0, mobile && !main ? 1 : main ? 3 : 2).map((l) => (
                             <span
@@ -1721,7 +1802,9 @@ function App() {
                   )}
                 </b>
                 {journey ? (
-                  <span>热门航线 · 第 {journey.index + 1} 站，准备降落！</span>
+                  <span>
+                    {journeyName} · 第 {journey.index + 1} 站，准备降落！
+                  </span>
                 ) : (
                   <span>
                     {repos.filter((o) => !o.isFork).length} 颗星球
@@ -1750,9 +1833,9 @@ function App() {
               <div className="groundTop">
                 {journey ? (
                   <span className="route-controls">
-                    <button className="glass pill" onClick={home} aria-label="热门航线">
+                    <button className="glass pill" onClick={home} aria-label={journeyName}>
                       <Compass size={17} />
-                      热门航线 · {journey.index + 1}
+                      {journeyName} · {journey.index + 1}
                     </button>
                     {nextStop >= 0 ? (
                       <button
@@ -1777,6 +1860,7 @@ function App() {
                 )}
                 <div>
                   <b>{repo.name}</b>
+                  {starButton}
                   {riverEvent && riverTime >= 0 ? (
                     <button className="river-return" onClick={() => setRiverEvent(undefined)}>
                       回看 #{riverEvent.url.split('/').pop()} · {riverEvent.state} <X size={13} />
@@ -2019,9 +2103,11 @@ function App() {
                 time={time}
                 setTime={setTime}
                 onClose={() => setTime(-1)}
-                showCrew={showCrew}
+                star={starButton}
+                tab={archiveTab}
+                onOpenRepo={visitLinkedRepo}
                 crew={crew}
-                onShowCrew={setShowCrew}
+                onTab={setArchiveTab}
                 onMeetCrew={
                   webgl
                     ? (group) => {
@@ -2066,6 +2152,7 @@ function App() {
           onChoose={(r, origin) => choose(repos.indexOf(r), origin)}
           onClose={close}
           onList={() => open('chart')}
+          onStars={() => openStars()}
           seen={seen}
           stars={stars}
           reduce={reduce}
@@ -2084,7 +2171,7 @@ function App() {
             role="dialog"
             aria-modal="true"
             aria-label={titles[dialog]}
-            className={'modal panel-' + dialog}
+            className={'modal panel-' + dialog + (dialog === 'constellation' ? ' panel-routes' : '')}
           >
             <div className="modalhead">
               <h2>{titles[dialog]}</h2>
@@ -2096,6 +2183,26 @@ function App() {
               )}
               {(current || phase === 'cover') && btn('关闭', <X />, close)}
             </div>
+            {dialog === 'constellation' && (
+              <Suspense fallback={<p role="status">正在展开星座…</p>}>
+                <StarRoutes
+                  source={source}
+                  viewer={visitor?.login}
+                  change={setSource}
+                  current={phase === 'walk' ? selectedUrl : undefined}
+                  seen={seen}
+                  loading={loading}
+                  onChoose={flyToStop}
+                  initial={journey?.route}
+                  onSettings={() => open('settings')}
+                  onStarMap={
+                    journey && current
+                      ? () => travel(login, current.name, false, { direct: true })
+                      : undefined
+                  }
+                />
+              </Suspense>
+            )}
             {dialog === 'routes' && (
               <Suspense fallback={<p role="status">正在打开航线…</p>}>
                 <Routes
@@ -2589,9 +2696,23 @@ function App() {
                   热门航线
                   <Compass size={20} />
                 </button>
+                <button className="setting" onClick={() => openStars(true)}>
+                  我的星座
+                  <Telescope size={20} />
+                </button>
+                {phase !== 'cover' && !isSelfGalaxy && (
+                  <button className="setting" onClick={() => openStars()}>
+                    同好航线
+                    <Star size={20} />
+                  </button>
+                )}
                 <button className="setting" onClick={() => openTokenPanel(false)}>
                   <span className="setting-label">
-                    {visitor ? '@' + visitor.login : loggedIn() ? 'GitHub 连接' : 'GitHub Token 授权'}
+                    {visitor
+                      ? 'GitHub Token 授权 · @' + visitor.login
+                      : loggedIn()
+                        ? 'GitHub 连接'
+                        : 'GitHub Token 授权'}
                     {visitor && (
                       <small className="setting-sub">
                         GitHub 直连
@@ -2618,7 +2739,7 @@ function App() {
             )}
             {dialog === 'login' && (
               <div className="token-panel">
-                {visitor ? (
+                {visitor && !replacing ? (
                   <>
                     <div className="token-profile">
                       <img src={visitor.avatar_url} alt={visitor.login} className="token-avatar" />
@@ -2639,8 +2760,22 @@ function App() {
                     </div>
                     <p className="token-note">
                       <ShieldCheck size={14} />
-                      可在旅行设置中选用 GitHub 头像。断开连接后仍能以游客身份探索公开仓库。
+                      {starPermission() === 'read'
+                        ? '当前 Token 可以浏览。要直接 Star 请换用有 Starring 读写权限的 Token。'
+                        : starPermission() === 'write'
+                          ? '已获得 Star 读写权限。'
+                          : '直接 Star 需要 Starring 读写权限，浏览不受影响。'}
                     </p>
+                    <button
+                      className="token-change"
+                      onClick={() => {
+                        setReplacing(true)
+                        setTokenRemember(false)
+                      }}
+                    >
+                      <KeyRound size={14} />
+                      更换 Token
+                    </button>
                     <div className="token-actions">
                       <button
                         type="button"
@@ -2659,7 +2794,7 @@ function App() {
                       </button>
                     </div>
                   </>
-                ) : loggedIn() ? (
+                ) : loggedIn() && !replacing ? (
                   <>
                     <p role="status">
                       {tokenBusy
@@ -2685,21 +2820,14 @@ function App() {
                         <b>在 GitHub 创建个人访问令牌</b>
                       </div>
                       <p>
-                        只需读取公开仓库。使用经典令牌时，保持权限全部不勾选，点击 Generate token 后复制。
+                        已预填账户权限 Starring（读写），可在星球上直接 Star 或取消 Star。仓库访问保持
+                        Public repositories 即可。已有只读 Token 也能浏览。
                       </p>
                       <div className="token-links">
                         <a className="token-link" href={TOKEN_CREATE_URL} target="_blank" rel="noreferrer">
                           {github()}
                           在 GitHub 创建 Token
                           <ExternalLink size={14} />
-                        </a>
-                        <a
-                          className="token-sublink"
-                          href={FINE_GRAINED_TOKEN_URL}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          或创建细粒度令牌 ↗
                         </a>
                       </div>
                     </div>
@@ -2802,7 +2930,14 @@ function App() {
                 </p>
                 <p>
                   选好星球后点「着陆探索」，跟语言小生物打个招呼，拍张星球明信片。点「进入档案馆」或按 E
-                  {webgl ? ' 进屋，再点展台翻看仓库时间线和贡献者名单。' : ' 翻看仓库时间线和贡献者名单。'}
+                  {webgl
+                    ? ' 进屋，再点展台翻看 README、仓库时间线和贡献者名单。'
+                    : ' 翻看 README、仓库时间线和贡献者名单。'}
+                </p>
+                <p>
+                  爱心只收藏到本机。Star 会同步到 GitHub，需在旅行设置中连接有 Starring 读写权限的
+                  Token。基地的「我的星座」可以重访已 Star
+                  的公开项目，在其他人的星图里点「同好航线」还能找出共同 Star。
                 </p>
                 {webgl && (
                   <p>
@@ -2814,9 +2949,9 @@ function App() {
                   结束旅程回到你的基地后，打开右上角「收集小屋」，就能翻看所有小徽章、小星系纪念章与星球相册本。
                 </p>
                 {journey ? (
-                  <button className="gold" onClick={() => open('routes')}>
+                  <button className="gold" onClick={openJourney}>
                     <Compass size={18} />
-                    热门航线
+                    {journeyName}
                   </button>
                 ) : uni && phase !== 'cover' ? (
                   <button className="gold" onClick={chart}>

@@ -13,6 +13,7 @@ export type Language = { name: string; size: number; color: string }
 export type Repo = {
   name: string
   url: string
+  stargazerCount?: number
   description: string
   createdAt: string
   homepageUrl?: string
@@ -87,6 +88,14 @@ export function themeOf(r: Repo): Theme {
 }
 export const planetScale = (r: Repo) =>
   r.isFork ? 0.71 : r.bytes == null ? 0.92 : Math.min(1.13, 0.56 + 0.074 * Math.log10(1 + r.bytes))
+export const starLight = (count = 0) => Math.min(1, Math.log10(1 + Math.max(0, count)) / 4)
+export const starCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+export function repositoryTarget(url: string) {
+  const match = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]{1,100})\/?$/i.exec(url)
+  if (!match || !validName(match[1]) || match[2] === '.' || match[2] === '..') return
+  return { login: match[1], name: match[2] }
+}
 export const validName = (login: string) =>
   !login.includes('--') && /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(login)
 export function link(value?: string) {
@@ -188,6 +197,7 @@ export function graphUser(u: any): Universe {
     .map((n: any) => ({
       name: n.name,
       url: n.url,
+      stargazerCount: starCount(n.stargazerCount),
       description: n.description || '',
       createdAt: n.createdAt,
       homepageUrl: link(n.homepageUrl),

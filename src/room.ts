@@ -2,7 +2,8 @@ import type { RosterMember } from './roster'
 
 export type RoomKind = 'cabin' | 'archive'
 export const entryMs = 460
-export type Exhibit = 'badges' | 'stamps' | 'album' | 'species' | 'timeline' | 'crew'
+export type ArchiveTab = 'timeline' | 'readme' | 'crew'
+export type Exhibit = 'badges' | 'stamps' | 'album' | 'species' | ArchiveTab
 export type Stop = { id: Exhibit; x: number; z: number; title: string }
 export const stops: Record<RoomKind, Stop[]> = {
   cabin: [
@@ -13,6 +14,7 @@ export const stops: Record<RoomKind, Stop[]> = {
   ],
   archive: [
     { id: 'timeline', x: -2.75, z: -1.36, title: '仓库时间线' },
+    { id: 'readme', x: 0, z: -1.8, title: 'README' },
     { id: 'crew', x: 2.75, z: -1.36, title: '贡献者' },
   ],
 }

@@ -392,6 +392,28 @@ function historySculpture(g: T.Group) {
   }
 }
 
+function openBook(g: T.Group) {
+  const spread = joint(g, 0, 0, 0)
+  spread.rotation.x = -0.42
+  for (const side of [-1, 1]) {
+    const page = joint(spread, 0, 0, 0)
+    page.rotation.y = side * 0.32
+    box(page, '#e68b49', [side * 0.288, 0, -0.065], [0.6, 0.769, 0.1], 0.04)
+    box(page, cream, [side * 0.27, 0, 0.011], [0.54, 0.705, 0.085], 0.027)
+    for (let i = 0; i < 5; i++) {
+      const width = i === 4 ? 0.24 : 0.37
+      box(
+        page,
+        i === 0 ? '#dc783e' : '#7895b6',
+        [side * 0.266, 0.188 - i * 0.096, 0.058],
+        [width, i === 0 ? 0.054 : 0.023, 0.012],
+      )
+    }
+  }
+  box(spread, '#ff785c', [0.117, -0.306, 0.028], [0.068, 0.294, 0.036])
+  spark(spread, gold, [0, 0.475, 0], 0.118, 5)
+}
+
 function crewSculpture(g: T.Group) {
   for (const s of [-1, 1, 0]) {
     const body = joint(g, s * 0.445, s ? 0.065 : 0.012, s ? -0.132 : 0.09)
@@ -418,6 +440,7 @@ function displays(g: T.Group, archive: boolean) {
     if (stop.id === 'stamps') globe(piece)
     if (stop.id === 'crew') crewSculpture(piece)
     if (stop.id === 'timeline') historySculpture(piece)
+    if (stop.id === 'readme') openBook(piece)
     if (stop.id === 'species') {
       const toy = createCritter('JavaScript')
       for (const mesh of toy.children) {

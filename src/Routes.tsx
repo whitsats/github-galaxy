@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight, ChevronDown, Check, MapPin, RefreshCw, Shuffle, Star, Orbit } from 'lucide-react'
-import { popularRoute, type StarRoute } from './api'
+import { popularRoute, starState, type StarRoute } from './api'
 import { nextStation, type Journey } from './itinerary'
 import { marks } from './model'
 import { miniature } from './portrait'
@@ -42,7 +42,6 @@ export default function Routes({ initial, seen, current, onChoose, onFilter, onS
   const here = route?.stops.findIndex((stop) => stop.repo.url === current) ?? -1
   const busy = !error && !route
   const count = route?.stops.length ?? 0
-  const visited = new Set(seen)
   function choose(index: number) {
     if (route && index >= 0 && !loading) onChoose({ route, index })
   }
@@ -124,55 +123,74 @@ export default function Routes({ initial, seen, current, onChoose, onFilter, onS
         </div>
       )}
       {route && count > 0 && (
-        <ol className="route-list" aria-label="GitHub 新仓库人气榜">
-          {route.stops.map(({ login, repo, stars }, index) => (
-            <li key={repo.url}>
-              <button
-                onClick={() => choose(index)}
-                disabled={loading || here === index}
-                aria-current={here === index ? 'location' : undefined}
-                aria-label={`前往 ${login}/${repo.name}`}
-              >
-                <span className="route-rank">{String(index + 1).padStart(2, '0')}</span>
-                <img loading="lazy" src={miniature(repo)} alt="" />
-                <span className="route-copy">
-                  <strong title={login + '/' + repo.name}>
-                    <span>{login} / </span>
-                    {repo.name}
-                  </strong>
-                  <span title={repo.description}>{repo.description || 'GitHub 公开仓库'}</span>
-                  <small>
-                    {repo.languages[0] && (
-                      <span>
-                        <i style={{ background: repo.languages[0].color }} />
-                        {repo.languages[0].name}
-                      </span>
-                    )}
-                    {here === index ? (
-                      <em>
-                        <MapPin size={12} />
-                        当前星球
-                      </em>
-                    ) : (
-                      visited.has(repo.url) && (
-                        <em>
-                          <Check size={12} />
-                          已踏足
-                        </em>
-                      )
-                    )}
-                  </small>
-                </span>
-                <span className="route-score">
-                  <Star size={14} fill="currentColor" />
-                  {stars.toLocaleString('zh-CN')}
-                </span>
-                <ChevronRight className="route-chevron" size={16} />
-              </button>
-            </li>
-          ))}
-        </ol>
+        <RouteList route={route} loading={loading} choose={choose} here={here} seen={seen} />
       )}
     </>
+  )
+}
+
+export function RouteList({
+  route,
+  loading,
+  choose,
+  here,
+  seen,
+}: {
+  route: StarRoute
+  loading: boolean
+  choose: (index: number) => void
+  here: number
+  seen: string[]
+}) {
+  const visited = new Set(seen)
+  return (
+    <ol className="route-list" aria-label={route.source ? 'Star 航线仓库' : 'GitHub 新仓库人气榜'}>
+      {route.stops.map(({ login, repo, stars }, index) => (
+        <li key={repo.url}>
+          <button
+            onClick={() => choose(index)}
+            disabled={loading || here === index}
+            aria-current={here === index ? 'location' : undefined}
+            aria-label={`前往 ${login}/${repo.name}`}
+          >
+            <span className="route-rank">{String(index + 1).padStart(2, '0')}</span>
+            <img loading="lazy" src={miniature(repo)} alt="" />
+            <span className="route-copy">
+              <strong title={login + '/' + repo.name}>
+                <span>{login} / </span>
+                {repo.name}
+              </strong>
+              <span title={repo.description}>{repo.description || 'GitHub 公开仓库'}</span>
+              <small>
+                {repo.languages[0] && (
+                  <span>
+                    <i style={{ background: repo.languages[0].color }} />
+                    {repo.languages[0].name}
+                  </span>
+                )}
+                {here === index ? (
+                  <em>
+                    <MapPin size={12} />
+                    当前星球
+                  </em>
+                ) : (
+                  visited.has(repo.url) && (
+                    <em>
+                      <Check size={12} />
+                      已踏足
+                    </em>
+                  )
+                )}
+              </small>
+            </span>
+            <span className="route-score">
+              <Star size={14} fill="currentColor" />
+              {(starState(repo).count ?? stars).toLocaleString('zh-CN')}
+            </span>
+            <ChevronRight className="route-chevron" size={16} />
+          </button>
+        </li>
+      ))}
+    </ol>
   )
 }

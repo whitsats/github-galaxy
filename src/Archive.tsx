@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import {
   ArrowUpRight,
   BookOpen,
+  BookOpenText,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -22,10 +23,12 @@ import {
   X,
 } from 'lucide-react'
 import { loadOlderCommits } from './api'
+import type { ArchiveTab } from './room'
 import { crewTrim, sheetSize, groupSize, type Roster, type RosterMember } from './useRoster'
 import { gateStates, gateState, riverSegments, sitesAt, slotForPull } from './streams'
 import { kinds, link, percent, validName, type EventKind, type Repo } from './model'
 import './archive.css'
+const Readme = lazy(() => import('./Readme'))
 
 type Props = {
   repo: Repo
@@ -36,9 +39,11 @@ type Props = {
   onTravel: (login: string) => void
   webgl: boolean
   reduce: boolean
-  showCrew: boolean
+  tab: ArchiveTab
+  star: React.ReactNode
+  onOpenRepo: (login: string, name: string) => void
   crew: Roster
-  onShowCrew: (open: boolean) => void
+  onTab: (tab: ArchiveTab) => void
   onMeetCrew?: (index: number) => void
   onVisitGate?: (slot: number) => void
   onExpand: (next: Repo, selected: number) => void
@@ -671,10 +676,11 @@ export default function Archive(props: Props) {
   }, [])
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 })
-  }, [props.showCrew, props.repo.url])
+  }, [props.tab, props.repo.url])
   return (
     <aside
       className="archive"
+      data-tab={props.tab}
       role="dialog"
       aria-labelledby="archive-title"
       onKeyDown={(e) => {
@@ -697,6 +703,7 @@ export default function Archive(props: Props) {
             {props.repo.name}
           </h2>
         </div>
+        {props.star}
         <button ref={closeRef} aria-label="关闭档案馆" onClick={props.onClose}>
           <X size={20} />
         </button>
@@ -705,9 +712,9 @@ export default function Archive(props: Props) {
         <button
           type="button"
           role="tab"
-          aria-selected={!props.showCrew}
-          className={'archive-tab' + (!props.showCrew ? ' active' : '')}
-          onClick={() => props.onShowCrew(false)}
+          aria-selected={props.tab === 'timeline'}
+          className={'archive-tab' + (props.tab === 'timeline' ? ' active' : '')}
+          onClick={() => props.onTab('timeline')}
         >
           <History size={15} />
           <span>仓库时间线</span>
@@ -716,9 +723,19 @@ export default function Archive(props: Props) {
         <button
           type="button"
           role="tab"
-          aria-selected={props.showCrew}
-          className={'archive-tab' + (props.showCrew ? ' active' : '')}
-          onClick={() => props.onShowCrew(true)}
+          aria-selected={props.tab === 'readme'}
+          className={'archive-tab' + (props.tab === 'readme' ? ' active' : '')}
+          onClick={() => props.onTab('readme')}
+        >
+          <BookOpenText size={15} />
+          README
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.tab === 'crew'}
+          className={'archive-tab' + (props.tab === 'crew' ? ' active' : '')}
+          onClick={() => props.onTab('crew')}
         >
           <UsersRound size={15} />
           <span>贡献者</span>
@@ -731,7 +748,19 @@ export default function Archive(props: Props) {
         </button>
       </div>
       <div ref={scrollRef} className="archive-scroll" key={props.repo.url}>
-        {props.showCrew ? (
+        {props.tab === 'readme' ? (
+          <div role="tabpanel" aria-label="README">
+            <Suspense
+              fallback={
+                <p role="status" className="archive-muted">
+                  正在翻开 README…
+                </p>
+              }
+            >
+              <Readme login={props.login} repo={props.repo} onOpenRepo={props.onOpenRepo} />
+            </Suspense>
+          </div>
+        ) : props.tab === 'crew' ? (
           <div role="tabpanel" aria-label="贡献者">
             <CrewPanel {...props} />
           </div>
