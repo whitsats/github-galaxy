@@ -2,15 +2,15 @@
 
 输入任意 GitHub 用户名，和 W 帽小鸟一起从星港基地启航，把公开仓库变成一片能着陆、能散步的 3D 星系。
 
-**在线体验**：https://whitsats.github.io/github-galaxy/
+**[在线体验](https://whitsats.github.io/github-galaxy/)** · [观看 21 秒宣传片](https://whitsats.github.io/github-galaxy/codeorbit.mp4) · [MP4 文件](public/codeorbit.mp4)
+
+[![播放星码漫游宣传片，跟随 W 帽小鸟从星港启航，着陆代码星球](docs/previews/codeorbit.webp)](https://whitsats.github.io/github-galaxy/codeorbit.mp4)
 
 打开即可直接游玩，站点内置了 [whitsats 的公开快照](public/whitsats.json) 方便试用。小鸟原型来自 [whitsats Profile](https://github.com/whitsats/whitsats/blob/main/assets/bird_sticker.png)。
 
-![星码漫游的 3D 时间星图](docs/previews/atlas.jpg)
-
 ## 能逛些什么
 
-- **3D 星图与时间轴**：每个公开仓库对应一颗星球，Fork 绕在主星旁当卫星，星球大小随代码量变化。可以拖着旋转星系，也能拉底部时间轴回看这些项目是怎么一颗颗建起来的。
+- **[3D 星图与时间轴](docs/previews/atlas.jpg)**：每个公开仓库对应一颗星球，Fork 绕在主星旁当卫星，星球大小随代码量变化。可以拖着旋转星系，也能拉底部时间轴回看这些项目是怎么一颗颗建起来的。
 - **着陆漫游与小生物**：仓库的编程语言占比会混合出对应的地貌和小生物。着陆后绕着星球走一圈，靠近小生物打个招呼，顺手切不同天色拍张明信片存下来。
 - **星球档案馆**里有「仓库时间线」「README」和「贡献者」三处展品。翻开小屋中央的书，按目录阅读项目介绍，遇到其他 GitHub 仓库的链接还可以直接飞过去。时间线能筛选提交、Release 和 PR，贡献者的铭牌会带你去对方的星系。
 - **点亮星球**时，星球周围的星光随公开 Star 数量变化。在星球表面或档案馆点击 Star，GitHub 确认后小屋上方会亮起一颗金星，取消 Star 后金星熄灭。爱心收藏仍只保存在本机。
@@ -60,3 +60,5 @@ npm run test:e2e  # Playwright 浏览器测试（需本机 Chrome 与运行中�
 ## 协议
 
 本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 开源协议。
+
+宣传片沿用了游戏中的森林主题曲，钢琴采样来自 Alexander Holm 的 [Salamander Grand Piano V3](public/audio/piano/LICENSE.txt)（[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）。
